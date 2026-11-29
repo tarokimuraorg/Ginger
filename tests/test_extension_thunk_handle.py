@@ -40,7 +40,7 @@ class ExtensionThunkHandleTests(unittest.TestCase):
                 self.assertFalse(hasattr(handle, name), name)
             self.assertEqual(repr(handle), '<ThunkHandle>')
         result = self.evaluate(
-            'sigtype DeferredInt() -> Int { failure { Never } }\nsig accept(Thunk[DeferredInt]) -> Unit { builtin test.accept }\n'
+            'sigtype DeferredInt() -> Int { failure { Never } }\nsig accept(Thunk<DeferredInt>) -> Unit { builtin test.accept }\n'
             'accept(thunk(1))', {'test.accept': accept})
         self.assertIsNone(result.value_contract_violation)
         self.assertEqual(seen[0], seen[0])
@@ -57,10 +57,10 @@ class ExtensionThunkHandleTests(unittest.TestCase):
         for typ, literal, expected in [('Int', '1', 1), ('Float', '1.5', 1.5)]:
             with patch.object(RuntimeContext, '_issue_thunk_handle', observe):
                 result = self.evaluate(
-                    f'sigtype Deferred() -> {typ} {{}}\nsig identity(Thunk[Deferred]) -> Thunk[Deferred] {{ builtin test.id }}\n'
-                    f'sig relay({typ}) -> Thunk[Deferred] {{}}\n'
+                    f'sigtype Deferred() -> {typ} {{}}\nsig identity(Thunk<Deferred>) -> Thunk<Deferred> {{ builtin test.id }}\n'
+                    f'sig relay({typ}) -> Thunk<Deferred> {{}}\n'
                     f'func relay(a: {typ}) {{ return identity(thunk(a)) }}\n'
-                    f'var t: Thunk[Deferred] = relay({literal})\n'
+                    f'var t: Thunk<Deferred> = relay({literal})\n'
                     f'var x: {typ} = force(t)', {'test.id': lambda t: t})
             self.assertIsNone(result.value_contract_violation)
             self.assertEqual(entries[-1].public_type.sigtype_name, 'Deferred')
@@ -72,9 +72,9 @@ class ExtensionThunkHandleTests(unittest.TestCase):
     def test_store_load_and_foreign_execution(self):
         saved = []
         implementations = {'test.store': lambda t: saved.append(t), 'test.load': lambda: saved[-1]}
-        declarations = ('sigtype DeferredInt() -> Int { failure { Never } }\nsig store(Thunk[DeferredInt]) -> Unit { builtin test.store }\n'
-                        'sig load() -> Thunk[DeferredInt] { builtin test.load }\n')
-        tail = 'var t: Thunk[DeferredInt] = load()\nvar x: Int = force(t)\nvar later: Int = 1'
+        declarations = ('sigtype DeferredInt() -> Int { failure { Never } }\nsig store(Thunk<DeferredInt>) -> Unit { builtin test.store }\n'
+                        'sig load() -> Thunk<DeferredInt> { builtin test.load }\n')
+        tail = 'var t: Thunk<DeferredInt> = load()\nvar x: Int = force(t)\nvar later: Int = 1'
         result = self.evaluate(declarations + 'store(thunk(7))\n' + tail, implementations)
         self.assertEqual(result.environment['x'].value, 7)
         self.assert_rejected(self.evaluate(declarations + tail, implementations), 'invalid_extension_handle')
@@ -85,8 +85,8 @@ class ExtensionThunkHandleTests(unittest.TestCase):
         for value in [ThunkHandle(), raw, 1, None, object()]:
             called = Mock(return_value=value)
             result = self.evaluate(
-                'sigtype DeferredInt() -> Int { failure { Never } }\nsig load() -> Thunk[DeferredInt] { builtin test.load }\n'
-                'var t: Thunk[DeferredInt] = load()\nvar x: Int = force(t)\nvar later: Int = 1',
+                'sigtype DeferredInt() -> Int { failure { Never } }\nsig load() -> Thunk<DeferredInt> { builtin test.load }\n'
+                'var t: Thunk<DeferredInt> = load()\nvar x: Int = force(t)\nvar later: Int = 1',
                 {'test.load': called})
             self.assert_rejected(result, 'invalid_extension_handle' if isinstance(value, ThunkHandle)
                                  else 'wrong_python_type')
@@ -99,19 +99,19 @@ class ExtensionThunkHandleTests(unittest.TestCase):
                 ('Int]<Never>', 'Float]<Never>', False),
                 ('Int]<Never>', 'Int]<IntegerOverflow>', False),
                 ('Int]<IntegerOverflow>', 'Int]<Never>', False),
-                ('Box[Int]]<Never>', 'Box[Float]]<Never>', False)]:
+                ('Box<Int>]<Never>', 'Box<Float>]<Never>', False)]:
             saved = []
             source_ret, source_failure = source_type[:-1].split(']<')
             target_ret, target_failure = target_type[:-1].split(']<')
             # Box payload is deliberately opaque; only issued TypeRef identity matters.
             source_expr = 'make()' if 'Box' in source_ret else '1'
             result = self.evaluate(
-                'type Box[T]\nsig make() -> Box[Int] { builtin test.make }\n'
+                'type Box<T>\nsig make() -> Box<Int> { builtin test.make }\n'
                 f'sigtype Source() -> {source_ret} {{ failure {{ {source_failure} }} }}\n'
                 f'sigtype Target() -> {target_ret} {{ failure {{ {target_failure} }} }}\n'
-                f'sig store(Thunk[Source]) -> Unit {{ builtin test.store }}\n'
-                f'sig load() -> Thunk[Target] {{ builtin test.load }}\n'
-                f'store(thunk({source_expr}))\nvar t: Thunk[Target] = load()\nvar later: Int = 1',
+                f'sig store(Thunk<Source>) -> Unit {{ builtin test.store }}\n'
+                f'sig load() -> Thunk<Target> {{ builtin test.load }}\n'
+                f'store(thunk({source_expr}))\nvar t: Thunk<Target> = load()\nvar later: Int = 1',
                 {'test.make': lambda: {}, 'test.store': lambda t: saved.append(t),
                  'test.load': lambda: saved[-1]})
             if valid:
@@ -126,8 +126,8 @@ class ExtensionThunkHandleTests(unittest.TestCase):
             return issue(context, replace(thunk, potential_failure_contract={FailureId.FloatOverflow}), typ)
         with patch.object(RuntimeContext, '_issue_thunk_handle', corrupt):
             result = self.evaluate(
-                'sigtype DeferredInt() -> Int { failure { Never } }\nsig identity(Thunk[DeferredInt]) -> Thunk[DeferredInt] { builtin test.id }\n'
-                'var t: Thunk[DeferredInt] = identity(thunk(1))', {'test.id': lambda t: t})
+                'sigtype DeferredInt() -> Int { failure { Never } }\nsig identity(Thunk<DeferredInt>) -> Thunk<DeferredInt> { builtin test.id }\n'
+                'var t: Thunk<DeferredInt> = identity(thunk(1))', {'test.id': lambda t: t})
         self.assertEqual(result.value_contract_violation.reason, 'contract_mismatch')
         self.assertEqual(result.value_contract_violation.boundary_kind, 'builtin')
         self.assertEqual(result.failure_history, ())
@@ -135,10 +135,10 @@ class ExtensionThunkHandleTests(unittest.TestCase):
     def test_nested_and_nonmemoized(self):
         effect = Mock(return_value=3)
         result = self.evaluate(
-            'sigtype DeferredInt() -> Int { failure { Never } }\nsigtype NestedInt() -> Thunk[DeferredInt] { failure { Never } }\nsig effect() -> Int { builtin test.effect }\n'
-            'sig identity(Thunk[NestedInt]) -> Thunk[NestedInt] { builtin test.id }\n'
-            'var outer: Thunk[NestedInt] = identity(thunk(thunk(effect())))\n'
-            'var inner: Thunk[DeferredInt] = force(outer)\n'
+            'sigtype DeferredInt() -> Int { failure { Never } }\nsigtype NestedInt() -> Thunk<DeferredInt> { failure { Never } }\nsig effect() -> Int { builtin test.effect }\n'
+            'sig identity(Thunk<NestedInt>) -> Thunk<NestedInt> { builtin test.id }\n'
+            'var outer: Thunk<NestedInt> = identity(thunk(thunk(effect())))\n'
+            'var inner: Thunk<DeferredInt> = force(outer)\n'
             'var x: Int = force(inner)\nvar y: Int = force(inner)',
             {'test.effect': effect, 'test.id': lambda t: t})
         self.assertEqual(result.environment['x'].value, 3)
@@ -152,11 +152,11 @@ class ExtensionThunkHandleTests(unittest.TestCase):
             payload.append(handle)
             return payload
         result = self.evaluate(
-            'sigtype DeferredInt() -> Int { failure { Never } }\ntype Box[T]\nsig box(Thunk[DeferredInt]) -> Box[Thunk[DeferredInt]] { builtin test.box }\n'
-            'sig alias(Box[Thunk[DeferredInt]]) -> Box[Thunk[DeferredInt]] { builtin test.alias }\n'
-            'sig extract(Box[Thunk[DeferredInt]]) -> Thunk[DeferredInt] { builtin test.extract }\n'
-            'var a: Box[Thunk[DeferredInt]] = box(thunk(5))\n'
-            'var b: Box[Thunk[DeferredInt]] = alias(a)\nvar x: Int = force(extract(b))',
+            'sigtype DeferredInt() -> Int { failure { Never } }\ntype Box<T>\nsig box(Thunk<DeferredInt>) -> Box<Thunk<DeferredInt>> { builtin test.box }\n'
+            'sig alias(Box<Thunk<DeferredInt>>) -> Box<Thunk<DeferredInt>> { builtin test.alias }\n'
+            'sig extract(Box<Thunk<DeferredInt>>) -> Thunk<DeferredInt> { builtin test.extract }\n'
+            'var a: Box<Thunk<DeferredInt>> = box(thunk(5))\n'
+            'var b: Box<Thunk<DeferredInt>> = alias(a)\nvar x: Int = force(extract(b))',
             {'test.box': box, 'test.alias': lambda v: v, 'test.extract': lambda v: v[-1]})
         self.assertEqual(result.environment['x'].value, 5)
         self.assertIs(result.environment['a'].value, payload)
@@ -167,8 +167,8 @@ class ExtensionThunkHandleTests(unittest.TestCase):
         def fail():
             raise RaisedFailure(FailureId.IOErr)
         result = self.evaluate(
-            'sigtype DeferredInt() -> Int { failure { Never } }\nsig load() -> Thunk[DeferredInt] { failure { IOErr } builtin test.load }\n'
-            'var t: Thunk[DeferredInt] = load()\nvar later: Int = 1', {'test.load': fail})
+            'sigtype DeferredInt() -> Int { failure { Never } }\nsig load() -> Thunk<DeferredInt> { failure { IOErr } builtin test.load }\n'
+            'var t: Thunk<DeferredInt> = load()\nvar later: Int = 1', {'test.load': fail})
         self.assertIsNone(result.value_contract_violation)
         self.assertEqual(len(result.failure_history), 1)
         self.assertEqual(result.environment['later'].value, 1)

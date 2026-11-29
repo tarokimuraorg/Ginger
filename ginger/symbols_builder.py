@@ -327,7 +327,7 @@ def thunk_result(typ, syms):
 def _normalize_thunk(typ, failuresets, variables):
     sigtypes = getattr(failuresets, "sigtypes", {})
     if not typ.sigtype_name or typ.args or typ.failure_specs is not None:
-        raise TypecheckError("Thunk requires Thunk[SigTypeName]")
+        raise TypecheckError("Thunk requires Thunk<SigTypeName>")
     if sigtypes is None:
         # Initial pass over sigtype declarations. Retain edges by name so
         # forward and recursive references never require expanding a result.

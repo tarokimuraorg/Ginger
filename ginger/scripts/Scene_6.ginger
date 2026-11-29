@@ -34,7 +34,7 @@ failureset CalculationFailure {
     IOErr
 }
 
-var t1: Thunk[DeferredFloatCalculationFailure] = thunk(div(1.0,0.0))
+var t1: Thunk<DeferredFloatCalculationFailure> = thunk(div(1.0,0.0))
 
 var first: Float = force(t1)
 resolve first {
@@ -52,9 +52,9 @@ resolve first {
     }
 }
 
-print[Float](first)
+print<Float>(first)
 
-var t2: Thunk[DeferredDivision] = thunk(div(10.0,2.0))
+var t2: Thunk<DeferredDivision> = thunk(div(10.0,2.0))
 
 var second: Float = force(t2)
 
@@ -70,4 +70,4 @@ resolve second {
     }
 }
 
-print[Float](second)
+print<Float>(second)

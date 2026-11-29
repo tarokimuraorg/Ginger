@@ -22,22 +22,22 @@
 
 
 sigtype Checked() -> Int { failure { Overflow } }
-sigtype Outer() -> Thunk[Checked] { failure { Never } }
+sigtype Outer() -> Thunk<Checked> { failure { Never } }
 
-type Box[T]
+type Box<T>
 
 failureset Overflow { IntegerOverflow }
 guarantee Projection {
-    project(self: Self, other: Thunk[Outer]) -> Thunk[Outer]
+    project(self: Self, other: Thunk<Outer>) -> Thunk<Outer>
 }
-sig project[T](T,Thunk[Outer]) -> Thunk[Outer] { require T guarantees Projection }
-sig unused[T](Box[Box[T]]) -> T { require T guarantees Mark }
+sig project<T>(T,Thunk<Outer>) -> Thunk<Outer> { require T guarantees Projection }
+sig unused<T>(Box<Box<T>>) -> T { require T guarantees Mark }
 guarantee Mark { witness(self: Self) -> Self }
-sig make[T]() -> T {}
+sig make<T>() -> T {}
 sig recur() -> Unit {}
 func recur() { recur() }
 sig pure() -> Unit { failure { Never } }
 func pure() {}
 sig spare() -> Unit { failure { IOErr } }
 func spare() {}
-print[Int](1)
+print<Int>(1)

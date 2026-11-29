@@ -17,4 +17,4 @@
 
 sigtype DeferredInt() -> Int { failure { Never } }
 
-var t: Thunk[DeferredInt] = thunk(1,2)
+var t: Thunk<DeferredInt> = thunk(1,2)

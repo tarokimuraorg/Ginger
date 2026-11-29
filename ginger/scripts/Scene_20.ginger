@@ -16,22 +16,22 @@
 // Run with the README pipeline.run API; main.report_result displays unresolved/fatal results.
 // The public API raises this expected exception; subsequent source is not executed.
 
-//sig bad(Thunk[Int]<Never, IntegerOverflow>) -> Int {
+//sig bad(Thunk<Int><Never, IntegerOverflow>) -> Int {
 //}
 
-//func bad(t: Thunk[Int]<Never, IntegerOverflow>) {
+//func bad(t: Thunk<Int><Never, IntegerOverflow>) {
 //    return force(t)
 //}
 
 sigtype CheckedInt() -> Int { failure { IntegerOverflow } }
 
-sig f(Thunk[CheckedInt]) -> Int {
+sig f(Thunk<CheckedInt>) -> Int {
     failure { IntegerOverflow }
 }
 
-func f(t: Thunk[CheckedInt]) {
+func f(t: Thunk<CheckedInt>) {
     return force(t)
 }
 
-var a: Thunk[CheckedInt] = thunk(3)
-print[Int](f(a))
+var a: Thunk<CheckedInt> = thunk(3)
+print<Int>(f(a))

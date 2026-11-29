@@ -18,4 +18,4 @@
 // The public API raises this expected exception; subsequent source is not executed.
 
 guarantee G { witness(self: Self) -> Self }
-impl Box[T] guarantees G {}
+impl Box<T> guarantees G {}

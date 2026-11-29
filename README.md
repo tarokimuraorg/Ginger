@@ -4,6 +4,37 @@ Ginger は、Python で実装された独自のプログラミング言語処理
 
 現在は開発途中で、仕様も一部未確定です。この README は現時点の実装状況を記録したもので、すべての挙動を将来も維持する正式仕様ではありません。
 
+## 型パラメータの構文
+
+型パラメータの宣言と型引数の指定には、`<...>` を使用します。
+関数名の直後に型引数を書きます。
+
+```ginger
+type Box<T>
+
+sigtype Deferred<T> -> T {
+    failure { Never }
+}
+
+sig identity<T>(T) -> T {
+    failure { Never }
+}
+
+func identity(x: T) {
+    return x
+}
+
+var result: Int = identity<Int>(10)
+var delayed: Thunk<Deferred<Int>> = thunk(10)
+```
+
+`<T>` は型パラメータの宣言、`<Int>` は使用時の型引数指定です。値の引数は引き続き `(...)` で表します。
+`sigtype Deferred<T> -> T` は値の引数を取らない契約で、`sigtype Deferred<T>() -> T` と同義です。
+型パラメータと変数の宣言型はいずれも省略できません。型を推測できても宣言は省略しない方針です。
+
+旧記法の `[...]` は構文エラーです。
+また、中置比較演算子の文法はまだ実装されていないため、`<` / `>` と比較演算の衝突対策は比較演算子の実装時に仕様化します。
+
 ## 実行方法
 
 プロジェクトルートで、Python 3.10 以降を使って実行します。現行コードは Python 標準ライブラリを使用しています。
@@ -44,30 +75,30 @@ sigtype Calculation(Int) -> Int {
 }
 sig calculate: Calculation
 func calculate(x: Int) {
-    return add[Int](x, 1)
+    return add<Int>(x, 1)
 }
 ```
 
-引数は0個以上です。外側の `{}` は必須で、`sig` と同様に failure ブロックを省略できます。省略時と `failure { Never }` は同じ空集合を表します。明示する場合は1要素以上が必要です。引数・戻り値では登録済み具体型を前方参照でき、型変数は `sigtype Identity[T](T) -> T {}` のように宣言します。値引数が0個でも `()` は必須です。
+引数は0個以上です。外側の `{}` は必須で、`sig` と同様に failure ブロックを省略できます。省略時と `failure { Never }` は同じ空集合を表します。明示する場合は1要素以上が必要です。引数・戻り値では登録済み具体型を前方参照でき、型変数は `sigtype Identity<T>(T) -> T {}` のように宣言します。値引数が0個の sigtype では `()` を省略できます。
 
-関数の型パラメータは `sig identity[Value](Value) -> Value {}` のように宣言します。対応する `func` の引数と本体でも同じ名前を使用できます。名前付き契約の型引数は宣言順に対応し、具体型と、その `sig` で宣言した型変数を指定できます。
+関数の型パラメータは `sig identity<Value>(Value) -> Value {}` のように宣言します。対応する `func` の引数と本体でも同じ名前を使用できます。名前付き契約の型引数は宣言順に対応し、具体型と、その `sig` で宣言した型変数を指定できます。
 
 ```ginger
-sigtype Identity[T](T) -> T {}
-sig identity[Value]: Identity[Value]
+sigtype Identity<T>(T) -> T {}
+sig identity<Value>: Identity<Value>
 func identity(x: Value) { return x }
-var a: Int = identity[Int](10)
-var b: Float = identity[Float](1.5)
-sig intIdentity: Identity[Int]
+var a: Int = identity<Int>(10)
+var b: Float = identity<Float>(1.5)
+sig intIdentity: Identity<Int>
 ```
 
-通常のgeneric関数では、呼び出すたびにすべての型引数を宣言順に指定します。宣言側はソースの `sig` または Catalog の `"type_params": ["T"]` で型パラメータを定義します。標準Catalogの `add[Int](1, 2)` や `print[Int](1)` にも適用します。値引数は指定された型へ安全にwideningできます。戻り値にだけ現れる型パラメータも指定できます。演算子はオペランドから型を解決し、intrinsicの `thunk(expr)` と `force(t)` は専用規則で検査します。
+通常のgeneric関数では、呼び出すたびにすべての型引数を宣言順に指定します。宣言側はソースの `sig` または Catalog の `"type_params": ["T"]` で型パラメータを定義します。標準Catalogの `add<Int>(1, 2)` や `print<Int>(1)` にも適用します。値引数は指定された型へ安全にwideningできます。戻り値にだけ現れる型パラメータも指定できます。演算子はオペランドから型を解決し、intrinsicの `thunk(expr)` と `force(t)` は専用規則で検査します。
 
 Thunk の型注釈には具体化済みの契約を指定します。具体化時に `require` を検証し、成立する条件付き failure だけを潜在 failure に含めます。
 
 ```ginger
-sigtype Deferred[T]() -> T { failure { Never } }
-var a: Thunk[Deferred[Int]] = thunk(10)
+sigtype Deferred<T>() -> T { failure { Never } }
+var a: Thunk<Deferred<Int>> = thunk(10)
 var b: Int = force(a)
 ```
 
@@ -140,7 +171,7 @@ Int は、すべての有効な値を binary64 Float へ整数精度を失わず
 
 トップレベル変数には明示的な型注釈が必要です。widening は変数初期化・再代入・具体型の関数引数・return の使用境界で行います。`var x: Int = 1` から `var y: Int64 = x`、`var z: Float = x` に変換しても、元の x の宣言型は Int のままです。runtime でも宣言型を保持し、Python int から Int / Int64 を推測しません。
 
-3型は別の型です。sig / func の構造照合は厳密なままで、`Thunk[DeferredInt] → Thunk[DeferredInt64]` などの generic variance は導入しません。実引数には指定した仮引数型への安全な widening を適用します。`toFloat` は引き続き `Int → Float` 専用です。
+3型は別の型です。sig / func の構造照合は厳密なままで、`Thunk<DeferredInt> → Thunk<DeferredInt64>` などの generic variance は導入しません。実引数には指定した仮引数型への安全な widening を適用します。`toFloat` は引き続き `Int → Float` 専用です。
 
 Int64 に提供する capability は `Negatable`・`Printable`・`Ord`（neg、print、cmp / balance / slope / eq / lt / gt）のみです。add / sub / mul / div は未対応です。
 
@@ -152,7 +183,7 @@ Float literal は `digits exponent` または `digits "." digits exponent?`、ex
 
 **表現できることと、その型で許容することは別である。** Int と Float は、表現可能な値をすべて受け入れる型ではなく、精度特性と演算結果を予測しやすい通常の数値領域に限定した実用数値型です。Int は安全整数範囲、Float は有限の正規化 binary64 と符号付きゼロに限定します。
 
-Float の正常値は exact Python float の有限値です。正負の非正規化数（subnormal）と ±0.0 も許容し、NaN と ±Infinity は拒否します。通常の binary64 の丸め誤差は有限精度の演算として許容し、暗黙の補正はしません。`add[Float](0.1,0.2)` は `0.30000000000000004`、これと `0.3` の eq は false、cmp は Left のままです。
+Float の正常値は exact Python float の有限値です。正負の非正規化数（subnormal）と ±0.0 も許容し、NaN と ±Infinity は拒否します。通常の binary64 の丸め誤差は有限精度の演算として許容し、暗黙の補正はしません。`add<Float>(0.1,0.2)` は `0.30000000000000004`、これと `0.3` の eq は false、cmp は Left のままです。
 
 リテラル `5e-324`、`-5e-324`、`1e-308`、`0.0`、`-0.0`、`0e-400` は有効です。元の十進数が非ゼロなのにゼロへ丸められる `1e-400` と `-1e-400` は `Nonzero Float literal must not round to zero` の静的エラーです。parser が保持する FloatLit の元表記から仮数部の非ゼロ桁を検査するので、正確なゼロである `0e-400` は拒否しません。`1e400` は `Float literal must be finite` で拒否します。不正なリテラルは runtime failure ではなく resolve 対象外です。exponent 構文と不正形式の拒否規則は従来どおりです。
 
@@ -163,32 +194,32 @@ mul は両入力が非ゼロで結果がゼロ、div は分子・分母が非ゼ
 failure は既存の FailureEvent と NoValue を経て処理され、失敗 write は既存値または未初期化状態を保持します。resolve で明示的に回復でき、回復済みイベントも履歴に残ります。
 
 ```ginger
-var x: Float = mul[Float](5e-324,0.5)
+var x: Float = mul<Float>(5e-324,0.5)
 resolve x {
     FloatUnderflow { x = 0.0 }
 }
-print[Float](x) // 0.0（静的には未処理 FloatOverflow の警告が残る）
+print<Float>(x) // 0.0（静的には未処理 FloatOverflow の警告が残る）
 ```
 
 **generic 演算の failure 契約:** add / sub / mul は `failure { IntegerOverflow when T in BoundedArithmetic }` と `failure { FloatOverflow when T in FiniteArithmetic }` を公開し、mul だけが `failure { FloatUnderflow when T in FiniteArithmetic }` を追加します。T = Int なら `{IntegerOverflow}`、T = Float の add / sub は `{FloatOverflow}`、mul は `{FloatOverflow, FloatUnderflow}` です。div は `{DivideByZero, FloatOverflow, FloatUnderflow}` を公開します。引数式の failure は別途合算します。FiniteArithmetic / BoundedArithmetic は TypeGroup であり、演算能力とは独立し、標準登録は Float / Int のみです。Int64 算術は未対応です。
 
 `ginger/builtin.py` の `INT_ARITHMETIC_FAILURES`・`FLOAT_ARITHMETIC_FAILURES` と `builtin_failure_contract` は、`core.int.add/sub/mul` と `core.float.add/sub/mul/div` が実際に送出する failure の runtime 検証に引き続き使用します。caller-visible な条件付き宣言と Python 実装の契約は別に保持します。条件付き宣言に表現されていない実装由来 failure は、選択された具体実装から静的 effect に合算し、generic 本体では同じ guarantee / method に登録された実装だけを保守的に合算します。式全体の effect には引数評価の failure も含むため、Float binding の initializer でも、その引数が IntegerOverflow を起こす式なら resolve の対象に指定できます。
 
-型に基づく契約なので `add[Int](1,2)` も IntegerOverflow の可能性を持ちます。値に基づく除外はしません。resolve 資格検査、関数の `inferred_failures ⊆ declared_failures` 検査、failureset、Thunk の latent failure に統合しています。余分な failure をユーザー関数が宣言する既存ルールは維持し、その宣言は呼び出し側でも有効です。
+型に基づく契約なので `add<Int>(1,2)` も IntegerOverflow の可能性を持ちます。値に基づく除外はしません。resolve 資格検査、関数の `inferred_failures ⊆ declared_failures` 検査、failureset、Thunk の latent failure に統合しています。余分な failure をユーザー関数が宣言する既存ルールは維持し、その宣言は呼び出し側でも有効です。
 
 ```ginger
 sigtype DeferredInt() -> Int { failure { IntegerOverflow } }
-var t: Thunk[DeferredInt] = thunk(mul[Int](9007199254740991, 2))
+var t: Thunk<DeferredInt> = thunk(mul<Int>(9007199254740991, 2))
 var x: Int = force(t)
 resolve x {
     IntegerOverflow {
         x = 1
     }
 }
-print[Int](x)
+print<Int>(x)
 ```
 
-return 式でもgeneric呼び出しには型引数が必要です。戻り値にのみ型パラメータを使う関数も `make[Int]()` のように呼び出します。
+return 式でもgeneric呼び出しには型引数が必要です。戻り値にのみ型パラメータを使う関数も `make<Int>()` のように呼び出します。
 
 整数生成経路の監査結果:
 
@@ -206,7 +237,7 @@ return 式でもgeneric呼び出しには型引数が必要です。戻り値に
 
 builtin return validation は Int / Int64 の exact Python int と範囲、Float の exact Python float と有限であること、Bool、Ordering、Slope、Unit を検証します。Float の型違い（int / bool / None / float subclass など）は `wrong_python_type`、NaN / ±inf は `non_finite` reason の ValueContractViolation です。subnormal は builtin / custom builtin 戻り値、初期化・再代入・読み出し、関数引数・戻り値、Thunk / force、外部実行 API の各境界で正常値です。ValueContractViolation は fatal で FailureEvent を作らず、resolve 不可、不正値を公開せず、`ExecutionResult.value_contract_violation` に記録します。登録済みの Box / Pair などの opaque 型は従来どおり通過し、String semantics も変更しません。
 
-Phase 3C では custom builtin の `Thunk[SigTypeName]` return を後述の handle adapter で internal value に戻した後、Phase 2.5 の共通 `validate_runtime_value` を適用します。`isinstance(value, ThunkValue)` を要求し、保存された `potential_failure_contract` が公開 TypeRef の `latent_failures` 以下であることを、正規化済み FailureSet の包含関係で検証します。外形違反は `wrong_python_type`、保存契約の超過は `contract_mismatch` の ValueContractViolation です。内部式はこの時点では評価しません。
+Phase 3C では custom builtin の `Thunk<SigTypeName>` return を後述の handle adapter で internal value に戻した後、Phase 2.5 の共通 `validate_runtime_value` を適用します。`isinstance(value, ThunkValue)` を要求し、保存された `potential_failure_contract` が公開 TypeRef の `latent_failures` 以下であることを、正規化済み FailureSet の包含関係で検証します。外形違反は `wrong_python_type`、保存契約の超過は `contract_mismatch` の ValueContractViolation です。内部式はこの時点では評価しません。
 
 `force` は既存の実 failure 契約検証後、Value の場合だけ具体化済み result TypeRef で同じ validator を適用します。標準6型の成功値を検査し、NaN / ±inf などを caller・assignment・後続処理へ公開する前に fatal に停止します。NoValue は検査対象外です。診断 snapshot は expected TypeRef、Python type、安全な値表現、reason、call ID と境界を保持し、force は `boundary_kind="thunk"`、`implementation="force"` で識別します。nested Thunk は force ごとに一層だけ外形と保存契約を検査し、内側の式を先行評価しません。ThunkValue は result TypeRef を保持せず、force 式の静的型と call frame の type binding による既存の型置換を正本にします。generic T も Python 値から推測しません。Box / Pair / MissingType などを result に持つ Thunk も外形と保存契約は検査しますが、opaque payload の representation は検査しません。
 
@@ -226,11 +257,11 @@ force 開始時にも concrete public Thunk TypeRef により外形と saved fai
 let initial: Int = 1
 var x: Int = (initial + 2)
 x = (x * 3)
-print[Int](x)
+print<Int>(x)
 var y: Float = div(toFloat(x), 2.0)
-print[Float](y)
-var negative: Int = neg[Int](x)
-print[Int](negative)
+print<Float>(y)
+var negative: Int = neg<Int>(x)
+print<Int>(negative)
 ```
 
 この例の評価結果は `9`、`4.5`、`-9` です。実行前に、Int 算術の IntegerOverflow 警告が2件と、未処理の `div` 呼び出しに対する DivideByZero / FloatOverflow / FloatUnderflow 警告が1件表示されます。
@@ -238,11 +269,11 @@ print[Int](negative)
 - 中置演算は `a + b` のように使用できます。`*`・`/` は `+`・`-` より優先され、同じ優先順位では左から結合します。括弧で評価順序を指定できます。
 - `(x)` や `(f())` は通常の括弧式として使用できます。
 - 単項マイナスは `-x`、`-f(x)`、`-(a + b)`、`-toFloat(x)` のように一般の operand に使用できます。initializer、assignment、return、関数引数 `f(-x)`、括弧式、式文の先頭から開始できます（式文の型制約は従来どおりです）。
-- `-x` は `neg[Int](x)` と同じ call に lower され、型・Negatable guarantee・dispatch・failure contract・argument / return validation を共有します。`neg` は引き続き使用可能です。標準では Int / Int64 / Float に対応し、新しい数値型や算術処理はありません。operand の failure はそのまま伝播し、neg を実行しません。signed zero も既存 neg のままです。
+- `-x` は `neg<Int>(x)` と同じ call に lower され、型・Negatable guarantee・dispatch・failure contract・argument / return validation を共有します。`neg` は引き続き使用可能です。標準では Int / Int64 / Float に対応し、新しい数値型や算術処理はありません。operand の failure はそのまま伝播し、neg を実行しません。signed zero も既存 neg のままです。
 - unary minus は binary arithmetic より強く結合します。`-x * y` は `(-x) * y`、`-x + y` は `(-x) + y` です。
 - binary operator の RHS を bare unary minus で開始できません。`1 + -1` / `1 - -1` / `1 * -1` / `1 / -1` は無効です。`1 + (-1)` / `1 - (-1)` / `1 * (-1)` / `1 / (-1)` を使い、負値の expression boundary を括弧で明示します。変数でも同様で、`a+-b` / `a--b` / `a*-b` / `a/-b` は空白の有無にかかわらず無効です。`8.0 / (-2.0)` は `-4.0` になります。
-- `--x` / `- -x` は無効です。二重否定には `-(-x)` または `neg[Int](neg[Int](x))` を使います。
-- `print[Int](-1)` と `print[Int](neg[Int](1))` はどちらも `-1` を出力し、`print[Float](toFloat(-9007199254740991))` も有効です。
+- `--x` / `- -x` は無効です。二重否定には `-(-x)` または `neg<Int>(neg<Int>(x))` を使います。
+- `print<Int>(-1)` と `print<Int>(neg<Int>(1))` はどちらも `-1` を出力し、`print<Float>(toFloat(-9007199254740991))` も有効です。
 - 手動確認: `Scene_180.ginger` は基本式と数値境界、`Scene_181.ginger` は neg 等価性・優先順位、`Scene_182.ginger` は意図的な binary RHS SyntaxError、`Scene_183.ginger` は exponent sign を確認します。
 - 除算は標準では Float 引数を要求します。`div(1, 2)` は両引数を Float に変換して実行します。
 - Bool 値は現在 `eq`・`lt` などから得ます。`true` / `false` のリテラルはありません。
@@ -252,12 +283,12 @@ print[Int](negative)
 
 | API | 意味 | 戻り値 |
 | --- | --- | --- |
-| `cmp[T](a, b)` | raw comparison（低レベルの比較結果） | Ordering |
-| `balance[T](a, b)` | larger side（天秤上で大きい値がある側） | Ordering |
-| `slope[T](a, b)` | left-to-right change（左から右への値の変化） | Slope |
-| `eq[T](a, b)` | equality（等しいか） | Bool |
-| `lt[T](a, b)` | less-than（左辺が小さいか） | Bool |
-| `gt[T](a, b)` | greater-than（左辺が大きいか） | Bool |
+| `cmp<T>(a, b)` | raw comparison（低レベルの比較結果） | Ordering |
+| `balance<T>(a, b)` | larger side（天秤上で大きい値がある側） | Ordering |
+| `slope<T>(a, b)` | left-to-right change（左から右への値の変化） | Slope |
+| `eq<T>(a, b)` | equality（等しいか） | Bool |
+| `lt<T>(a, b)` | less-than（左辺が小さいか） | Bool |
+| `gt<T>(a, b)` | greater-than（左辺が大きいか） | Bool |
 
 | API | a > b | a = b | a < b |
 | --- | --- | --- | --- |
@@ -268,7 +299,7 @@ print[Int](negative)
 | lt | false | false | true |
 | gt | true | false | false |
 
-`balance[Int](2,1)` の `Left` は左が重いこと、`slope[Int](2,1)` の `Falling` は左から右へ値が減ることを示します。
+`balance<Int>(2,1)` の `Left` は左が重いこと、`slope<Int>(2,1)` の `Falling` は左から右へ値が減ることを示します。
 同じ大小関係を異なる意味で表した結果です。`cmp` は既存 semantics を保ち、低レベルで中立的な comparison primitive として引き続き利用できます。
 
 `balance` / `slope` / `gt` は既存 `Ord.cmp` impl を共有し、追加 capability や method を要求しません。
@@ -286,7 +317,7 @@ variant の global constructor や namespace 構文はなく、print は両型�
 
 内部の型情報は、型名と再帰的な型引数を持つ `TypeRef` で表します。型引数の list / tuple 表現が混在していますが、構造比較はそのコンテナの違いを無視します。
 
-Type identity は **name + recursive type arguments** です。`Box[Int] ≠ Box[Float]`、`Pair[Int, Float] ≠ Pair[Int, Int]` として区別します。Thunk の capability / membership identity には参照する sigtype 名が含まれます。
+Type identity は **name + recursive type arguments** です。`Box<Int> ≠ Box<Float>`、`Pair<Int, Float> ≠ Pair<Int, Int>` として区別します。Thunk の capability / membership identity には参照する sigtype 名が含まれます。
 
 具体型名はコンパイル単位ごとに登録します。トップレベルの `type Bee` は名前だけを宣言します。すべての型宣言を先に収集するので、次のように前方参照できます。
 
@@ -297,7 +328,7 @@ type Butterfly
 typegroup Insects { Bee, Butterfly }
 ```
 
-標準 Catalog は Int、Int64、Float、Bool、Ordering、Slope、Unit、Thunk を事前登録します。標準型を含めて同名の型は再宣言できません。未登録の具体型名は、未使用の関数やネストした型引数の中でも静的エラーになります。通常型は宣言した個数の型引数を必要とします。`type Box[T]` は1個、`type Pair[T, U]` は2個、`type Bee` は0個です。型パラメータ名は宣言内で一意で、具体型名と衝突できません。sigtype 名は通常の型引数には使えません。特殊型 Thunk は値引数が0個の具体化済み sigtype を1つ取ります。
+標準 Catalog は Int、Int64、Float、Bool、Ordering、Slope、Unit、Thunk を事前登録します。標準型を含めて同名の型は再宣言できません。未登録の具体型名は、未使用の関数やネストした型引数の中でも静的エラーになります。通常型は宣言した個数の型引数を必要とします。`type Box<T>` は1個、`type Pair<T, U>` は2個、`type Bee` は0個です。型パラメータ名は宣言内で一意で、具体型名と衝突できません。sigtype 名は通常の型引数には使えません。特殊型 Thunk は値引数が0個の具体化済み sigtype を1つ取ります。
 
 単一の大文字の型変数と Guarantee の `Self` は型名として宣言できません。failure 文脈の `Never` は空集合を表し、型位置の `Never` を使うには `type Never` が必要です。型の宣言だけでは値、コンストラクタ、Guarantee の能力、TypeGroup の所属は生成されません。将来の struct／class もこの登録表を使う想定です。
 
@@ -305,10 +336,10 @@ typegroup Insects { Bee, Butterfly }
 
 | identity の例 | 上記3か所での使用 |
 |---|---|
-| `Box[Int]`、`Box[Float]`、`Box[MissingType]`、`Pair[Int, Float]` | 各具体型名を登録済みなら合法 |
-| `T`、`Box[T]`、`Box[Box[T]]`、`Pair[Int, T]`、`Self`、`Box[Self]` | 違法 |
+| `Box<Int>`、`Box<Float>`、`Box<MissingType>`、`Pair<Int, Float>` | 各具体型名を登録済みなら合法 |
+| `T`、`Box<T>`、`Box<Box<T>>`、`Pair<Int, T>`、`Self`、`Box<Self>` | 違法 |
 
-内部宣言での `impl Box[Int] guarantees G` の登録は `Box[Int]` にのみ適用し、`Box[Float]` には適用しません。register と typegroup も同じく完全な identity を区別します。`impl Box[T] guarantees G`、`register G { Box[T] }`、`typegroup Group { Box[T] }` は未対応で、宣言時に拒否します。generic / wildcard / constructor-wide impl、generic register、generic typegroup の意味付けはありません。
+内部宣言での `impl Box<Int> guarantees G` の登録は `Box<Int>` にのみ適用し、`Box<Float>` には適用しません。register と typegroup も同じく完全な identity を区別します。`impl Box<T> guarantees G`、`register G { Box<T> }`、`typegroup Group { Box<T> }` は未対応で、宣言時に拒否します。generic / wildcard / constructor-wide impl、generic register、generic typegroup の意味付けはありません。
 
 ### Cell / ThunkValue の shallow immutability（Phase 3B）
 
@@ -337,7 +368,7 @@ ExecutionResult の環境は従来の mapping proxy に加え binding record の
 | Slope | canonical tuple `("Slope", "Rising" / "Flat" / "Falling")` |
 | Unit | `None` |
 | 登録済みの opaque 型 | raw opaque Python payload |
-| Thunk[SigTypeName] | opaque `ginger.extension.ThunkHandle` |
+| Thunk<SigTypeName> | opaque `ginger.extension.ThunkHandle` |
 
 ```python
 from ginger.extension import ThunkHandle
@@ -368,20 +399,20 @@ func convert(value: Int) {
     return toFloat(value)
 }
 var result: Float = convert(2)
-print[Float](result)
+print<Float>(result)
 ```
 
 この例は `2.0` を出力します。戻り値型は sig に書き、func には書きません。現在採用している sig / func の対応規則は次のとおりです。
 
 - 同名の `sig` が `func` より先に存在する必要があります。
 - 引数数が等しく、各位置の型が型名と再帰的な型引数まで一致する必要があります。
-- `Thunk[DeferredInt]` と `Thunk[DeferredFloat]` は異なる型として照合します。
+- `Thunk<DeferredInt>` と `Thunk<DeferredFloat>` は異なる型として照合します。
 - 引数名は照合に使用しません。sig は引数型のみを持ちます。
 - 型変数名の読み替えは行いません。`T` と `U` は同一視しません。
-- 位置引数は宣言順に束縛します。genericなユーザー定義関数では `identity[Int](x: 1)` のように値引数名も指定できます。同名 sig のオーバーロードはありません。
+- 位置引数は宣言順に束縛します。genericなユーザー定義関数では `identity<Int>(x: 1)` のように値引数名も指定できます。同名 sig のオーバーロードはありません。
 - return の型は sig の戻り値と照合します。return がなければ Unit を要求します。
 
-型変数は `sig identity[Value](Value) -> Value {}` のように宣言します。型検査では宣言された名前をスコープ内で解決します。
+型変数は `sig identity<Value>(Value) -> Value {}` のように宣言します。型検査では宣言された名前をスコープ内で解決します。
 
 演算子から生成した内部呼び出しでは、すべてのオペランドを安全な widening で受け入れられる一意の型を選択します。
 
@@ -394,19 +425,19 @@ print[Float](result)
 
 直接呼び出しで型引数が不足または超過すると静的エラーになります。
 
-型引数には構造を持つ具体型と呼び出し元が宣言した型変数を指定できます。次の関数を `extract[Int](box)` と呼び出すと、仮引数は `Box[Int]`、戻り値は `Int` になります。
+型引数には構造を持つ具体型と呼び出し元が宣言した型変数を指定できます。次の関数を `extract<Int>(box)` と呼び出すと、仮引数は `Box<Int>`、戻り値は `Int` になります。
 
 ```ginger
-type Box[T]
-sig extract[T](Box[T]) -> T {
+type Box<T>
+sig extract<T>(Box<T>) -> T {
 }
 ```
 
-T を宣言した関数の契約では `Box[T]` を使えますが、concrete identity を登録する場所では使えません。
+T を宣言した関数の契約では `Box<T>` を使えますが、concrete identity を登録する場所では使えません。
 
 TypeRef の型引数は再帰的に照合します。Thunk の契約名は型変数の推論対象から除きます。
 
-型変数決定後に guarantee / typegroup の要件を検査します。`add[Int64](1,2i64)` は T = Int64 まで解決した後、Int64 が Addable を持たないため拒否します。Int64 算術は未解禁です。
+型変数決定後に guarantee / typegroup の要件を検査します。`add<Int64>(1,2i64)` は T = Int64 まで解決した後、Int64 が Addable を持たないため拒否します。Int64 算術は未解禁です。
 
 型検査は呼び出しごとに `Symbols.resolved_calls` へ型変数 binding と置換済み parameter / return TypeRef を保存します。具体型の call は選択実装を持ち、generic 本体の保証メソッド call は必要 guarantee / method を持つ deferred call として保持し、implementation は未確定です。runtime は call-site で解決した `CallFrame.type_bindings` から本体の symbolic TypeRef を置換し、`Symbols.impls[(具体型, guarantee, method)]` から実装を選びます。actual Ginger TypeRef と解決済み parameter TypeRef に従って call boundary widening を行い、Python 値から Int / Int64 や T を推測しません。generic 本体を invocation ごとに再型検査することもありません。
 
@@ -414,12 +445,12 @@ call expression 自体の型は置換済み return TypeRef です。外側の ex
 
 | 呼び出しと格納先 | call の型・実装・effect |
 |---|---|
-| `var x: Float = add[Int](1,2)` | call は Int / core.int.add / IntegerOverflow。格納境界で Float に変換 |
-| `var x: Float = add[Float](1,2.0)` | call は Float / core.float.add / FloatOverflow。第一引数を Float に変換 |
-| `var x: Int = add[Float](1,2.0)` | call は Float。Float → Int は拒否 |
-| `var x: Int64 = identity[Int](1)` | identity call は Int。格納境界で Int64 に変換 |
+| `var x: Float = add<Int>(1,2)` | call は Int / core.int.add / IntegerOverflow。格納境界で Float に変換 |
+| `var x: Float = add<Float>(1,2.0)` | call は Float / core.float.add / FloatOverflow。第一引数を Float に変換 |
+| `var x: Int = add<Float>(1,2.0)` | call は Float。Float → Int は拒否 |
+| `var x: Int64 = identity<Int>(1)` | identity call は Int。格納境界で Int64 に変換 |
 
-`print[Int](add[Int](1,2))` は `3`（未処理 IntegerOverflow 警告あり）、`print[Float](add[Float](1,2.0))` は `3.0`（未処理 FloatOverflow 警告あり）を出力します。Float 演算の引数式自体が failure を持つ場合は、その effect は従来どおり合算します。
+`print<Int>(add<Int>(1,2))` は `3`（未処理 IntegerOverflow 警告あり）、`print<Float>(add<Float>(1,2.0))` は `3.0`（未処理 FloatOverflow 警告あり）を出力します。Float 演算の引数式自体が failure を持つ場合は、その effect は従来どおり合算します。
 
 generic 関数フレームは call site で解決した binding を保持し、本体の symbolic TypeRef を置換します。本体内では sig に明示した guarantee を能力証明として使います。Thunk の環境スナップショットは作成元の retained frame ID を保持し、関数終了後の force でも元 frame の型 binding を参照できます。sig / func の厳密な構造照合、型変数名の一致条件は変更しません。
 
@@ -436,7 +467,7 @@ sig increment(Int) -> Int {
     failure { IntegerOverflow }
 }
 func increment(x: Int) {
-    var y: Int = add[Int](x, 1)
+    var y: Int = add<Int>(x, 1)
     return y
 }
 var result: Int = increment(9007199254740991)
@@ -445,10 +476,10 @@ resolve result {
         result = 999
     }
 }
-print[Int](result)
+print<Int>(result)
 ```
 
-`failure { Never }` に置き換えると IntegerOverflow の上限違反です。`return add[Int](x,1)` に宣言戻り値型を渡す推論は行いません。型変数は指定された型引数に束縛します。ローカルにも `Thunk[DeferredInt]` などを保存でき、latent failure・force・作成時の環境スナップショットは既存の Thunk 規則を維持します。
+`failure { Never }` に置き換えると IntegerOverflow の上限違反です。`return add<Int>(x,1)` に宣言戻り値型を渡す推論は行いません。型変数は指定された型引数に束縛します。ローカルにも `Thunk<DeferredInt>` などを保存でき、latent failure・force・作成時の環境スナップショットは既存の Thunk 規則を維持します。
 
 ## 名前解決と名前の衝突
 
@@ -501,8 +532,8 @@ TypeGroup と FailureSet も同名で共存できます。例えば `typegroup S
 sig Shared() -> Int {}
 func Shared() { return 9 }
 var Shared: Int = 4
-print[Int](Shared())
-print[Int](Shared)
+print<Int>(Shared())
+print<Int>(Shared)
 ```
 
 これは `9`、`4` の順に出力します。同名の変数や仮引数は関数を隠さず、関数名も binding の読み取りを妨げません。binding がなければ裸の関数名は `unknown identifier` となり、関数名を第一級の値として参照できません。変数・仮引数のスコープと再宣言の制約は「関数の宣言と実装」の規則に従います。
@@ -537,7 +568,7 @@ sig example(Int) -> Int {}
 func example(force: Int) {
     return force(thunk(force))
 }
-print[Int](example(8)) // 8
+print<Int>(example(8)) // 8
 ```
 
 intrinsic 呼び出しは従来どおり通常の関数 dispatch より先に特殊評価されます。標準 catalog の `thunk` / `force` の sig は専用の型・effect 推論に必要なプレースホルダーとして維持し、同名 sig のソースからの再宣言は既存の `duplicate sig` 検査で拒否します。Thunk の型と潜在 failure 契約は専用規則で計算します。`thunk` は式を実行せず作成時の環境とともに保持し、`force` は保存環境で毎回再評価します（非 memoized）。failure 契約の検証・伝播・直接原因の保持と `resolve` の挙動は変わりません。
@@ -612,12 +643,12 @@ registerのTypeGroup専用化と空guarantee禁止にあたり、次の用途を
 
 `impl` は concrete type identity・保証・メソッドから builtin への対応を登録します。保証の存在、必要メソッドの存在、builtin 名の存在などを検査しますが、処理の意味や Python builtin の実際の型契約までは検証していません。
 
-requirement の対象は sig に明示した型パラメータです。`sig make[T]() -> T { require T guarantees G }` のような戻り値だけの型パラメータも宣言できます。呼び出しでは `make[Int]()` の型引数について要件を検証します。
+requirement の対象は sig に明示した型パラメータです。`sig make<T>() -> T { require T guarantees G }` のような戻り値だけの型パラメータも宣言できます。呼び出しでは `make<Int>()` の型引数について要件を検証します。
 
 `require T guarantees G` は、call-site で具体型の保証登録を検査するとともに、generic func 本体で T に使用できる能力を明示します。本体の検査は、その関数の `require` 宣言を参照します。T の具体型が未知でも G のメソッドを使用できますが、require のない操作は拒否します。本体から require を自動推論しません。`require T in Group` は typegroup への所属制約で、guarantee の能力制約とは別です。両方を同じ T に指定できます。呼び出し元が宣言した所属条件は、本体から同じ型変数を明示型引数として渡す際、同じ typegroup の要求を満たします。
 
 ```ginger
-sig addTwo[T](T, T) -> T {
+sig addTwo<T>(T, T) -> T {
     require T guarantees Addable
     failure {
         IntegerOverflow when T in BoundedArithmetic,
@@ -627,13 +658,13 @@ sig addTwo[T](T, T) -> T {
 func addTwo(a: T, b: T) {
     return (a + b)
 }
-print[Int](addTwo[Int](1, 2))
-print[Float](addTwo[Float](1.0, 2.0))
+print<Int>(addTwo<Int>(1, 2))
+print<Float>(addTwo<Float>(1.0, 2.0))
 ```
 
-この例は `3` と `3.0` を出力し、Int の call には IntegerOverflow、Float の call には FloatOverflow の未処理警告が出ます。`return add[T](a,b)` に置き換えても同じです。`(a + b)` は lower で同じ `add` call に変換されるため、型推論・能力検査・symbolic effect・failure の具体化・runtime dispatch・resolve 資格が一致します。既存の `-` / `*` と sub / mul、`(-a)` と neg も同じ方針です。require を削除すると explicit / infix の両方を定義時に拒否し、`addTwo[Int64](1i64,2i64)` は call-site で Addable 不足を拒否します。
+この例は `3` と `3.0` を出力し、Int の call には IntegerOverflow、Float の call には FloatOverflow の未処理警告が出ます。`return add<T>(a,b)` に置き換えても同じです。`(a + b)` は lower で同じ `add` call に変換されるため、型推論・能力検査・symbolic effect・failure の具体化・runtime dispatch・resolve 資格が一致します。既存の `-` / `*` と sub / mul、`(-a)` と neg も同じ方針です。require を削除すると explicit / infix の両方を定義時に拒否し、`addTwo<Int64>(1i64,2i64)` は call-site で Addable 不足を拒否します。
 
-能力証明は Addable 専用ではありません。例えば `sig negate[T](T) -> T { require T guarantees Negatable }` と `func negate(x: T) { return (-x) }` も有効です。操作能力の実装には既存の `impl` を使用し、要求メソッドと型契約を検証します。完全に空のguaranteeは拒否します。内部implは従来どおり要求メソッドの充足を検証し、guaranteeへのregisterも引き続き禁止します。TypeGroup所属は能力証明になりません。guarantee 間の継承・包含は導入していません。
+能力証明は Addable 専用ではありません。例えば `sig negate<T>(T) -> T { require T guarantees Negatable }` と `func negate(x: T) { return (-x) }` も有効です。操作能力の実装には既存の `impl` を使用し、要求メソッドと型契約を検証します。完全に空のguaranteeは拒否します。内部implは従来どおり要求メソッドの充足を検証し、guaranteeへのregisterも引き続き禁止します。TypeGroup所属は能力証明になりません。guarantee 間の継承・包含は導入していません。
 
 `ginger/catalog/` の `math`・`cast`・`ordering`・`io`・`lazy` は `core/prelude.py` から自動で読み込みます。JSON の宣言は AST に変換され、ソースの宣言とともにシンボルを構築します。
 
@@ -682,7 +713,7 @@ sig 本体に `failure { DivideByZero, FloatOverflow, FloatUnderflow }` のよ�
 内部の `FailureContract` は無条件の FailureSet と、`ConditionalFailure(FailureId, 型変数, guarantee)` の集合を保持します。generic 本体では条件を保存し、nested generic call は通常の型 binding で条件内の変数も置換します。
 
 ```ginger
-sig relay[U](U, U) -> U {
+sig relay<U>(U, U) -> U {
     require U guarantees Addable
     failure {
         IntegerOverflow when U in BoundedArithmetic,
@@ -690,25 +721,25 @@ sig relay[U](U, U) -> U {
     }
 }
 func relay(a: U, b: U) {
-    return addTwo[U](a, b)
+    return addTwo<U>(a, b)
 }
 ```
 
-先の addTwo と組み合わせると、callee の `T in BoundedArithmetic` は caller の `U in BoundedArithmetic` に置換されます。FiniteArithmetic の条件も同じく T から U に置換します。具体型が決まった call-site では TypeGroup の所属を評価し、`relay[Int](1,2)` は `{IntegerOverflow}`、`relay[Float](1.0,2.0)` は `{FloatOverflow}` に具体化します。この集合を effect・未処理警告・resolve 資格・user function の runtime 契約・`CallFrame.declared_failure_contract` に使います。CallFrame に symbolic contract は保持しません。
+先の addTwo と組み合わせると、callee の `T in BoundedArithmetic` は caller の `U in BoundedArithmetic` に置換されます。FiniteArithmetic の条件も同じく T から U に置換します。具体型が決まった call-site では TypeGroup の所属を評価し、`relay<Int>(1,2)` は `{IntegerOverflow}`、`relay<Float>(1.0,2.0)` は `{FloatOverflow}` に具体化します。この集合を effect・未処理警告・resolve 資格・user function の runtime 契約・`CallFrame.declared_failure_contract` に使います。CallFrame に symbolic contract は保持しません。
 
 上限検査では、FailureId・型変数・guarantee の3要素が完全一致する条件だけを同一視します。無条件の `failure { IntegerOverflow }` は同じ failure の conditional effect を cover できます。逆に、無条件で推論された IntegerOverflow を conditional declaration だけで cover することはできません。`failure { Never }` は conditional effect も cover しません。余分な無条件 failure を宣言する既存コードは有効で、Float の call にもその公開契約を残します。
 
 ```ginger
-var integer: Int = addTwo[Int](9007199254740991, 1)
+var integer: Int = addTwo<Int>(9007199254740991, 1)
 resolve integer {
     IntegerOverflow {
         integer = 0
     }
 }
-var floating: Float = addTwo[Float](1.0, 2.0)
+var floating: Float = addTwo<Float>(1.0, 2.0)
 ```
 
-integer の resolve は許可され、実際の overflow を回復できます。floating の initializer は IntegerOverflow を持たないため、floating に対する同じ handler は静的エラーです。floating は FloatOverflow を持つので、その handler は許可されます。`thunk(addTwo[T](...))` の潜在契約も concrete binding で既存の FailureSet に具体化し、runtime ThunkValue に symbolic contract は追加しません。
+integer の resolve は許可され、実際の overflow を回復できます。floating の initializer は IntegerOverflow を持たないため、floating に対する同じ handler は静的エラーです。floating は FloatOverflow を持つので、その handler は許可されます。`thunk(addTwo<T>(...))` の潜在契約も concrete binding で既存の FailureSet に具体化し、runtime ThunkValue に symbolic contract は追加しません。
 
 conditional Never、集合参照自体への `when` 条件、同一 conditional clause の重複、同じ failure の unconditional / conditional の併記は拒否します。型名比較・AND / OR・任意の boolean・runtime 値条件・failure 型変数は未対応です。guarantee inheritance、associated types、overload、advanced typeclass resolution も導入していません。
 
@@ -729,7 +760,7 @@ resolve x {
         x = 0
     }
 }
-print[Float](x)
+print<Float>(x)
 ```
 
 この例は警告なしで `0.0` を出力します。initializer が値を生成できないと、x は型・可変性・原因 event ID を持つ `UninitializedBinding` になります。`resolve x` はその原因 `FailureEvent` の FailureId に一致する handler を実行し、handler 内で x への write が成功した場合だけ元 event を resolved にします。
@@ -738,7 +769,7 @@ resolve の静的資格は対象 binding に対する最新の write（initializ
 
 - resolve はトップレベルと関数内の statement です。handler body は既存の statement block を使い、宣言・var 再代入・Unit の式文を書けます。handler 内の return と resolve は許可しません。新しい block scope は作らず、実行された handler の宣言は実行中の binding 環境に追加されます。handler が選択されなければ宣言も実行されず、その binding は作られません。handler 宣言の実行有無を追跡する静的な初期化解析は導入していません。
 - latest write が success なら no-op です。過去の正常値が残っていても latest write が failed なら handler を実行できます。他の unresolved event を検索しません。原因 FailureId に一致する handler がない場合も何もしません。
-- handler が `print[Int](1)` などを正常に終えても、target への write が成功しなければ元 event は unresolved のままです。過去の正常値は保持され、その値を読む処理も継続できます。成功値が一度もなければ UninitializedBinding のままで、後続 read は fatal です。
+- handler が `print<Int>(1)` などを正常に終えても、target への write が成功しなければ元 event は unresolved のままです。過去の正常値は保持され、その値を読む処理も継続できます。成功値が一度もなければ UninitializedBinding のままで、後続 read は fatal です。
 - handler の target への代入が新しい宣言済み failure で失敗し、回復できなければ元 event と新 event は両方 unresolved です。既存値は保持し、新しい失敗代入が latest write になります。新 event の `caused_by` は元 event ID になります。元 event を handler の実行だけで resolved にはしません。
 - 成功時も event を削除せず、`ExecutionResult.failure_history` に resolved として保持します。`unresolved_events` は status に基づいて除外します。
 - FailureContractViolation、EvalError、Python 内部例外は resolve の対象外で、従来どおり fatal です。
@@ -784,8 +815,8 @@ Phase 3 時点の未宣言 RaisedFailure の再送出は、Phase 7 で FailureCo
 宣言済み builtin failure は `FailureEvent + NoValue` として式の親へ返します。引数は左から右に評価します。builtin・guarantee 経由の演算では、NoValue に達したら残りの引数と呼び出し先を実行しません。ユーザー定義関数では後続引数も評価し、失敗した引数を具体化済みの仮引数型・原因 event ID を持つ `UninitializedBinding` として束縛して、本体を実行します。未使用なら正常に戻れますが、読み出すと既存の `EvalError` で停止します。引数評価中の失敗済み変数の読み出しも致命的停止のままです。正常値の型検証・generic の静的型検査は維持し、未使用引数のイベントも未解決記録に残します。値を必要とする builtin は NoValue を伝播し、文を未完遂にして次の独立した文へ進みます。実行済みの副作用は取り消しません。
 
 ```ginger
-print[Float](div(1.0, 0.0))
-print[Int](3)
+print<Float>(div(1.0, 0.0))
+print<Int>(3)
 ```
 
 この例は静的警告に続いて `3` を出力します。最初の print は呼び出されず、DivideByZero のイベントは unresolved のまま残ります。同じ failure の再発は別イベントです。`RuntimeContext.incomplete_statements` で root call ID、scope、文の index / 種類、原因 event ID を内部的に確認できます。index は program items または関数 body 内の0始まりで、source locationではありません。
@@ -821,7 +852,7 @@ sig safeAddOne(Int) -> Int {
     failure { Never }
 }
 func safeAddOne(x: Int) {
-    var result: Int = add[Int](x, 1)
+    var result: Int = add<Int>(x, 1)
     resolve result {
         IntegerOverflow {
             result = 888
@@ -860,7 +891,7 @@ resolve x {
         x = 0
     }
 }
-print[Float](x)
+print<Float>(x)
 ```
 
 出力は `0.0` です（静的には未指定の FloatOverflow / FloatUnderflow の警告が残ります）。失敗した再代入の直後は UninitializedBinding、latest write は failed です。独立した文は継続できますが、x の読み出しは停止します。handler の正常代入で current value は 0.0、latest write は success になり、元の DivideByZero event だけが resolved になります。
@@ -875,7 +906,7 @@ initializer / assignment が NoValue
 
 metadata は RuntimeContext の `(call ID, binding name)` ごとの不変な BindingWrite レコードに保持します。Cell は frozen のままで、ThunkValue / ThunkHandle は変更しません。成功 write は原因 ID を空にし、成功 write 数を増加させます。resolve はこの数の変化で新たな回復を判定するため、既存値だけで元 event を resolved にしません。handler 内で回復後に再び代入が失敗した場合は、元 event は resolved、新 event は unresolved、latest write は新しい失敗です。
 
-`UninitializedBinding.related_event_ids` は診断用として維持します。値を要求する builtin の引数の NoValue は後続評価を止め、失敗した return は関数を終了するため、失敗 write の最新の関連 event ID が直接原因です。正常値と pending が共存した earlier event は回復しません。`calculate(mul[Float](1e308, 1e308), 1)` では calculate 本体を実行します。失敗した仮引数を読むと致命的停止し、呼び出し元の resolve には到達しません。仮引数を使わず正常値を返した場合は successful write となり、その binding の resolve では引数由来の未解決イベントを回復しません。
+`UninitializedBinding.related_event_ids` は診断用として維持します。値を要求する builtin の引数の NoValue は後続評価を止め、失敗した return は関数を終了するため、失敗 write の最新の関連 event ID が直接原因です。正常値と pending が共存した earlier event は回復しません。`calculate(mul<Float>(1e308, 1e308), 1)` では calculate 本体を実行します。失敗した仮引数を読むと致命的停止し、呼び出し元の resolve には到達しません。仮引数を使わず正常値を返した場合は successful write となり、その binding の resolve では引数由来の未解決イベントを回復しません。
 
 `x = bad1()` の後に `x = bad2()` があれば、resolve x が見るのは bad2 の失敗だけです。同じ FailureId でも event ID で区別し、bad1 の event は unresolved history に残します。さらに `x = 123.0` が成功すれば latest write は success となり、古い失敗は回復対象になりません。その literal write に failure はないため、対応する handler は静的にも拒否されます。静的 failure がある write が runtime で成功した場合は、resolve は合法ですが no-op です。
 
@@ -889,23 +920,23 @@ resolved event も履歴に残ります。CallFrame.pending_event_ids の参照�
 
 ## Thunk と遅延評価
 
-型注釈は `Thunk[SigTypeName]`、型パラメータがある場合は `Thunk[Deferred[Int]]` のように書きます。指定する名前は引数が0個の登録済み sigtype です。宣言は使用箇所の後にも置けます。戻り値の型と潜在 failure の上限はこの宣言で決まります。
+型注釈は `Thunk<SigTypeName>`、型パラメータがある場合は `Thunk<Deferred<Int>>` のように書きます。指定する名前は引数が0個の登録済み sigtype です。宣言は使用箇所の後にも置けます。戻り値の型と潜在 failure の上限はこの宣言で決まります。
 
 ```ginger
 sigtype DeferredInt() -> Int {
     failure { IntegerOverflow }
 }
-var t: Thunk[DeferredInt] = thunk(add[Int](9007199254740991, 1))
+var t: Thunk<DeferredInt> = thunk(add<Int>(9007199254740991, 1))
 var x: Int = force(t)
 resolve x {
     IntegerOverflow { x = 0 }
 }
-print[Int](x)
+print<Int>(x)
 ```
 
 この例は `0` を出力します。`thunk(expr)` は式と作成時の環境を保存し、`force(t)` のたびに式を評価します。作成だけでは内部式の failure は発生しません。同じ注釈で `thunk(1)` も保存できます。その場合も force の静的な上限には IntegerOverflow が含まれます。
 
-変数には型注釈が必要です。既存の Thunk 値の代入や引数渡しでは契約名と型引数が一致する必要があります。異なる sigtype 間の暗黙変換はありません。型変数や条件付き failure が未具体化の契約は Thunk に適用できません。旧形式 `Thunk[Int]<IntegerOverflow>` は廃止しました。
+変数には型注釈が必要です。既存の Thunk 値の代入や引数渡しでは契約名と型引数が一致する必要があります。異なる sigtype 間の暗黙変換はありません。型変数や条件付き failure が未具体化の契約は Thunk に適用できません。旧形式 `Thunk<Int><IntegerOverflow>` は廃止しました。
 
 ## 現在の制限・未確定事項
 
@@ -1004,15 +1035,15 @@ failureset AddFailures(T) {
     FloatOverflow when T in FiniteArithmetic,
     FloatUnderflow when T in FiniteArithmetic,
 }
-sig inner[U](U,U) -> U {
+sig inner<U>(U,U) -> U {
     require U guarantees Addable
     failure { AddFailures(U) }
 }
 func inner(a: U,b: U) {
     return a + b
 }
-print[Int](inner[Int](1,2))     // 3
-print[Float](inner[Float](1.0,2.0)) // 3.0
+print<Int>(inner<Int>(1,2))     // 3
+print<Float>(inner<Float>(1.0,2.0)) // 3.0
 ```
 
 宣言は `failureset Name(T) { ... }`、参照は `Name(Type)` です。型パラメータ名には
@@ -1140,7 +1171,7 @@ x = resolve div(1.0, 0.0) {
         return x
     }
 }
-print[Float](x) // 8.0
+print<Float>(x) // 8.0
 ```
 
 右辺の評価が完了するまで代入先は更新されないため、このハンドラは古い正常値を読めます。

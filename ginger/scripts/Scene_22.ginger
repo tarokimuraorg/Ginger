@@ -18,9 +18,9 @@
 
 sigtype CheckedIntNever() -> Int { failure { IntegerOverflow,Never } }
 
-sig bad(Thunk[CheckedIntNever]) -> Int {
+sig bad(Thunk<CheckedIntNever>) -> Int {
 }
 
-func bad(t:Thunk[CheckedIntNever]) {
+func bad(t:Thunk<CheckedIntNever>) {
     return force(t)
 }

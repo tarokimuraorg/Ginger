@@ -16,9 +16,9 @@ from ginger.typecheck import collect_type_evidence, effect_expr, typecheck_progr
 
 
 CAPABILITY = '''guarantee Tagged { op(self: Self) -> Self }
-sig op[T](T) -> T { require T guarantees Tagged }
-sig relay[U](U) -> U { require U guarantees Tagged }
-func relay(x: U) { return op[U](x) }
+sig op<T>(T) -> T { require T guarantees Tagged }
+sig relay<U>(U) -> U { require U guarantees Tagged }
+func relay(x: U) { return op<U>(x) }
 '''
 
 
@@ -28,11 +28,11 @@ def implementation(typ, builtin='test.box_int_op'):
 
 def use(typ, call='op'):
     return (f'sig make() -> {typ} {{ builtin test.make }}\n'
-            f'var result: {typ} = {call}[{typ}](make())')
+            f'var result: {typ} = {call}<{typ}>(make())')
 
 
 def annotated(source):
-    program = lower_program(parse('type Box[T]\ntype Pair[T, U]\ntype MissingType\n' + source))
+    program = lower_program(parse('type Box<T>\ntype Pair<T, U>\ntype MissingType\n' + source))
     symbols = build_symbols(program)
     program = normalize_types(program, symbols.failuresets)
     bindings = typecheck_program(program, Diagnostics(), syms=symbols)
@@ -67,9 +67,9 @@ class ParameterizedTypeIdentityTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def test_parser_and_lowering_preserve_targets(self):
-        source = (implementation('Box[Int]') +
-                  'register Marker { Box[Float] }\n'
-                  'typegroup Boxes { Box[Int], Box[Float] }')
+        source = (implementation('Box<Int>') +
+                  'register Marker { Box<Float> }\n'
+                  'typegroup Boxes { Box<Int>, Box<Float> }')
         parsed = parse(source)
         lowered = lower_program(parsed)
         for program in [parsed, lowered]:
@@ -79,8 +79,8 @@ class ParameterizedTypeIdentityTests(unittest.TestCase):
                              [program.items[0].typ, program.items[1].typ])
 
     def test_structural_equality_and_generic_inference(self):
-        integer = normalized_type('Box[Int]')
-        floating = normalized_type('Box[Float]')
+        integer = normalized_type('Box<Int>')
+        floating = normalized_type('Box<Float>')
         self.assertNotEqual(integer, floating)
         self.assertFalse(_same_type(integer, floating))
         self.assertEqual({integer: 'int', floating: 'float'}[integer], 'int')
@@ -90,13 +90,13 @@ class ParameterizedTypeIdentityTests(unittest.TestCase):
         with self.assertRaisesRegex(TypecheckError, 'type mismatch'):
             collect_type_evidence(integer, floating, {})
         with self.assertRaisesRegex(TypecheckError, 'type mismatch'):
-            annotated('sig take(Box[Int]) -> Box[Int] { builtin test.box_int_op }\n'
-                      + use('Box[Float]', 'take').replace('take[Box[Float]]', 'take'))
+            annotated('sig take(Box<Int>) -> Box<Int> { builtin test.box_int_op }\n'
+                      + use('Box<Float>', 'take').replace('take<Box<Float>>', 'take'))
 
     def test_specialized_direct_success_and_self_projection(self):
-        program, symbols, _ = annotated(CAPABILITY + implementation('Box[Int]') + use('Box[Int]'))
+        program, symbols, _ = annotated(CAPABILITY + implementation('Box<Int>') + use('Box<Int>'))
         resolved = symbols.resolved_calls[id(program.items[-1].expr)]
-        typ = normalized_type('Box[Int]')
+        typ = normalized_type('Box<Int>')
         self.assertEqual(resolved.type_bindings, {'T': typ})
         self.assertEqual(resolved.parameter_types, (typ,))
         self.assertEqual(resolved.return_type, typ)
@@ -106,46 +106,46 @@ class ParameterizedTypeIdentityTests(unittest.TestCase):
         self.assertEqual(self.seen, ['Int'])
 
     def test_specialized_impl_rejects_other_types_direct_and_deferred(self):
-        for typ in ['Box[Float]', 'Box[MissingType]', 'MissingType']:
+        for typ in ['Box<Float>', 'Box<MissingType>', 'MissingType']:
             for call in ['op', 'relay']:
                 with self.subTest(typ=typ, call=call), self.assertRaisesRegex(
                         TypecheckError, 'does not guarantee Tagged'):
-                    annotated(CAPABILITY + implementation('Box[Int]') + use(typ, call))
+                    annotated(CAPABILITY + implementation('Box<Int>') + use(typ, call))
         self.assertEqual(self.seen, [])
 
     def test_deferred_success_preserves_concrete_frame_type(self):
-        program, symbols, _ = annotated(CAPABILITY + implementation('Box[Int]') + use('Box[Int]', 'relay'))
+        program, symbols, _ = annotated(CAPABILITY + implementation('Box<Int>') + use('Box<Int>', 'relay'))
         body_call = symbols.funcs['relay'].body.stmts[0].expr
         resolved = symbols.resolved_calls[id(body_call)]
         self.assertIsNone(resolved.implementation)
         self.assertEqual(resolved.deferred_guarantee, 'Tagged')
         result = eval_program(program)
         frame, = [f for f in result.call_frames.values() if f.function_name == 'relay']
-        self.assertEqual(dict(frame.type_bindings), {'U': normalized_type('Box[Int]')})
-        self.assertEqual(result.environment['result'].typ, normalized_type('Box[Int]'))
+        self.assertEqual(dict(frame.type_bindings), {'U': normalized_type('Box<Int>')})
+        self.assertEqual(result.environment['result'].typ, normalized_type('Box<Int>'))
         self.assertIs(result.environment['result'].value, self.payload)
         self.assertEqual(self.seen, ['Int'])
 
     def test_two_specializations_select_distinct_impls_direct_and_deferred(self):
         for call in ['op', 'relay']:
-            for typ, expected in [('Box[Int]', 'Int'), ('Box[Float]', 'other')]:
+            for typ, expected in [('Box<Int>', 'Int'), ('Box<Float>', 'other')]:
                 with self.subTest(call=call, typ=typ):
-                    source = (CAPABILITY + implementation('Box[Int]') +
-                              implementation('Box[Float]', 'test.other_op') + use(typ, call))
+                    source = (CAPABILITY + implementation('Box<Int>') +
+                              implementation('Box<Float>', 'test.other_op') + use(typ, call))
                     program, _, _ = annotated(source)
                     self.seen.clear()
                     eval_program(program)
                     self.assertEqual(self.seen, [expected])
 
     def test_deferred_missing_runtime_impl_never_falls_back_to_outer_name(self):
-        source = (CAPABILITY + implementation('Box[Int]') +
-                  implementation('Box[Float]', 'test.other_op') + use('Box[Float]', 'relay'))
+        source = (CAPABILITY + implementation('Box<Int>') +
+                  implementation('Box<Float>', 'test.other_op') + use('Box<Float>', 'relay'))
         program, _, _ = annotated(source)
 
         def remove_after_check(prog, diags, *, syms):
             result = typecheck_program(prog, diags, syms=syms)
             # Isolate runtime lookup from the normal call-site rejection above.
-            del syms.impls[(type_identity_key(normalized_type('Box[Float]')), 'Tagged', 'op')]
+            del syms.impls[(type_identity_key(normalized_type('Box<Float>')), 'Tagged', 'op')]
             return result
 
         with patch('ginger.eval.typecheck_program', side_effect=remove_after_check):
@@ -154,41 +154,41 @@ class ParameterizedTypeIdentityTests(unittest.TestCase):
         self.assertEqual(self.seen, [])
 
     def test_register_isolation(self):
-        prefix = ('typegroup Marker {}\nregister Marker { Box[Int] }\n'
-                  'sig take[T](T) -> T { require T in Marker }\n'
+        prefix = ('typegroup Marker {}\nregister Marker { Box<Int> }\n'
+                  'sig take<T>(T) -> T { require T in Marker }\n'
                   'func take(x: T) { return x }\n')
-        program, _, _ = annotated(prefix + use('Box[Int]', 'take'))
+        program, _, _ = annotated(prefix + use('Box<Int>', 'take'))
         self.assertIs(eval_program(program).environment['result'].value, self.payload)
-        for typ in ['Box[Float]', 'Box[MissingType]', 'MissingType']:
+        for typ in ['Box<Float>', 'Box<MissingType>', 'MissingType']:
             with self.subTest(typ=typ), self.assertRaisesRegex(TypecheckError, 'requirement not satisfied'):
                 annotated(prefix + use(typ, 'take'))
 
     def test_distinct_registers_allowed_but_exact_duplicate_rejected(self):
-        prefix = 'typegroup Marker {}\nregister Marker { Box[Int] }\n'
-        _, symbols, _ = annotated(prefix + 'register Marker { Box[Float] }')
-        for typ in ['Box[Int]', 'Box[Float]']:
+        prefix = 'typegroup Marker {}\nregister Marker { Box<Int> }\n'
+        _, symbols, _ = annotated(prefix + 'register Marker { Box<Float> }')
+        for typ in ['Box<Int>', 'Box<Float>']:
             self.assertIn(type_identity_key(normalized_type(typ)), symbols.typegroups['Marker'])
         with self.assertRaisesRegex(TypecheckError, 'duplicate register'):
-            annotated(prefix + 'register Marker { Box[Int] }')
+            annotated(prefix + 'register Marker { Box<Int> }')
 
     def test_typegroup_isolation(self):
-        prefix = ('typegroup Boxes { Box[Int] }\n'
-                  'sig take[T](T) -> T { require T in Boxes }\n'
+        prefix = ('typegroup Boxes { Box<Int> }\n'
+                  'sig take<T>(T) -> T { require T in Boxes }\n'
                   'func take(x: T) { return x }\n')
-        program, _, _ = annotated(prefix + use('Box[Int]', 'take'))
+        program, _, _ = annotated(prefix + use('Box<Int>', 'take'))
         self.assertIs(eval_program(program).environment['result'].value, self.payload)
-        for typ in ['Box[Float]', 'Box[MissingType]', 'MissingType']:
+        for typ in ['Box<Float>', 'Box<MissingType>', 'MissingType']:
             with self.subTest(typ=typ), self.assertRaisesRegex(TypecheckError, 'requirement not satisfied'):
                 annotated(prefix + use(typ, 'take'))
-        program, symbols, _ = annotated(prefix.replace('{ Box[Int] }', '{ Box[Int], Box[Float] }') +
-                                        use('Box[Float]', 'take'))
+        program, symbols, _ = annotated(prefix.replace('{ Box<Int> }', '{ Box<Int>, Box<Float> }') +
+                                        use('Box<Float>', 'take'))
         self.assertEqual(len(symbols.typegroups['Boxes']), 2)
         eval_program(program)
 
     def test_nested_and_multi_argument_isolation_across_all_registrations(self):
-        for target, other in [('Box[Box[Int]]', 'Box[Box[Float]]'),
-                              ('Pair[Int, Float]', 'Pair[Int, Int]'),
-                              ('Pair[Int, Float]', 'Pair[Float, Int]')]:
+        for target, other in [('Box<Box<Int>>', 'Box<Box<Float>>'),
+                              ('Pair<Int, Float>', 'Pair<Int, Int>'),
+                              ('Pair<Int, Float>', 'Pair<Float, Int>')]:
             for kind in ['impl', 'register', 'typegroup']:
                 with self.subTest(target=target, other=other, kind=kind):
                     if kind == 'impl':
@@ -197,7 +197,7 @@ class ParameterizedTypeIdentityTests(unittest.TestCase):
                         declaration, requirement = (
                             (f'typegroup Marker {{}}\nregister Marker {{ {target} }}', 'T in Marker')
                             if kind == 'register' else (f'typegroup Boxes {{ {target} }}', 'T in Boxes'))
-                        prefix = (declaration + f'\nsig take[T](T) -> T {{ require {requirement} }}\n'
+                        prefix = (declaration + f'\nsig take<T>(T) -> T {{ require {requirement} }}\n'
                                   'func take(x: T) { return x }\n')
                         calls = ['take']
                     for call in calls:
@@ -207,30 +207,30 @@ class ParameterizedTypeIdentityTests(unittest.TestCase):
                             annotated(prefix + use(other, call))
 
     def test_registered_opaque_values_with_and_without_capability(self):
-        for typ in ['MissingType', 'Box[MissingType]']:
+        for typ in ['MissingType', 'Box<MissingType>']:
             for call in ['op', 'relay']:
                 program, _, _ = annotated(CAPABILITY + implementation(typ) + use(typ, call))
                 self.assertIs(eval_program(program).environment['result'].value, self.payload)
-            program, _, _ = annotated(use(typ).replace(f'op[{typ}](make())', 'make()'))
+            program, _, _ = annotated(use(typ).replace(f'op<{typ}>(make())', 'make()'))
             self.assertIs(eval_program(program).environment['result'].value, self.payload)
 
     def test_thunk_result_identity_and_existing_effect_independence(self):
         for declaration, requirement, call in [
-            ('sigtype DeferredInt() -> Int {}\n' + CAPABILITY + implementation('Thunk[DeferredInt]'), '', 'op'),
-            ('sigtype DeferredInt() -> Int {}\n' + CAPABILITY + implementation('Thunk[DeferredInt]'), '', 'relay'),
-            ('sigtype DeferredInt() -> Int { failure { Never } }\ntypegroup Marker {}\nregister Marker { Thunk[DeferredInt] }\n',
+            ('sigtype DeferredInt() -> Int {}\n' + CAPABILITY + implementation('Thunk<DeferredInt>'), '', 'op'),
+            ('sigtype DeferredInt() -> Int {}\n' + CAPABILITY + implementation('Thunk<DeferredInt>'), '', 'relay'),
+            ('sigtype DeferredInt() -> Int { failure { Never } }\ntypegroup Marker {}\nregister Marker { Thunk<DeferredInt> }\n',
              'T in Marker', 'take'),
-            ('sigtype DeferredInt() -> Int { failure { Never } }\ntypegroup Boxes { Thunk[DeferredInt] }\n', 'T in Boxes', 'take'),
+            ('sigtype DeferredInt() -> Int { failure { Never } }\ntypegroup Boxes { Thunk<DeferredInt> }\n', 'T in Boxes', 'take'),
         ]:
             prefix = declaration
             if requirement:
-                prefix += (f'sig take[T](T) -> T {{ require {requirement} }}\n'
+                prefix += (f'sig take<T>(T) -> T {{ require {requirement} }}\n'
                            'func take(x: T) { return x }\n')
-            program, _, _ = annotated(prefix + f'var t: Thunk[DeferredInt] = thunk(1) var result: Thunk[DeferredInt] = {call}[Thunk[DeferredInt]](t)')
+            program, _, _ = annotated(prefix + f'var t: Thunk<DeferredInt> = thunk(1) var result: Thunk<DeferredInt> = {call}<Thunk<DeferredInt>>(t)')
             self.assertIsNone(eval_program(program).contract_violation)
             with self.assertRaisesRegex(TypecheckError, 'requirement not satisfied'):
                 annotated(prefix + f'sigtype Checked() -> Int {{ failure {{ IntegerOverflow }} }} '
-                          f'var t: Thunk[Checked] = thunk(1) var result: Thunk[Checked] = {call}[Thunk[Checked]](t)')
+                          f'var t: Thunk<Checked> = thunk(1) var result: Thunk<Checked> = {call}<Thunk<Checked>>(t)')
 
     def test_contract_name_selects_capability_identity(self):
         pure = TypeRef('Thunk', sigtype_name='Pure')
@@ -239,11 +239,11 @@ class ParameterizedTypeIdentityTests(unittest.TestCase):
         self.assertFalse(_same_type(pure, checked))
 
     def test_conditional_failure_uses_exact_registration(self):
-        prefix = ('typegroup Marker {}\nregister Marker { Box[Int] }\n'
-                  'sig keep[T](T) -> T { failure { IntegerOverflow when T in Marker } }\n'
+        prefix = ('typegroup Marker {}\nregister Marker { Box<Int> }\n'
+                  'sig keep<T>(T) -> T { failure { IntegerOverflow when T in Marker } }\n'
                   'func keep(x: T) { return x }\n')
-        for typ, expected in [('Box[Int]', failures(FailureId.IntegerOverflow)),
-                              ('Box[Float]', EMPTY_FAILURES), ('Box[MissingType]', EMPTY_FAILURES)]:
+        for typ, expected in [('Box<Int>', failures(FailureId.IntegerOverflow)),
+                              ('Box<Float>', EMPTY_FAILURES), ('Box<MissingType>', EMPTY_FAILURES)]:
             with self.subTest(typ=typ):
                 program, symbols, bindings = annotated(prefix + use(typ, 'keep'))
                 self.assertEqual(effect_expr(program.items[-1].expr, bindings, symbols), expected)
@@ -252,11 +252,11 @@ class ParameterizedTypeIdentityTests(unittest.TestCase):
                 self.assertEqual(frame.declared_failure_contract, expected)
 
     def test_duplicate_and_missing_impl_validation_use_full_identity(self):
-        prefix = CAPABILITY + implementation('Box[Int]')
+        prefix = CAPABILITY + implementation('Box<Int>')
         with self.assertRaisesRegex(TypecheckError, 'duplicate impl'):
-            annotated(prefix + implementation('Box[Int]'))
+            annotated(prefix + implementation('Box<Int>'))
         with self.assertRaisesRegex(TypecheckError, 'missing impl'):
-            annotated(prefix + 'impl Box[Float] guarantees Tagged {}')
+            annotated(prefix + 'impl Box<Float> guarantees Tagged {}')
 
     def test_argument_free_keys_preserve_primitive_registrations(self):
         for name in ['Int', 'Float', 'Int64', 'Bool', 'Ordering', 'Unit']:

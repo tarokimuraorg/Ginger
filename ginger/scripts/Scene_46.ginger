@@ -24,7 +24,7 @@
 
 sigtype DeferredDivision() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }
 
-var t: Thunk[DeferredDivision] = thunk(div(1.0,0.0))
+var t: Thunk<DeferredDivision> = thunk(div(1.0,0.0))
 var x: Float = force(t)
 var y: Float = force(t)
 
@@ -34,7 +34,7 @@ resolve x {
     } 
 }
 
-print[Float](x)
+print<Float>(x)
 
 resolve y {
 
@@ -55,5 +55,5 @@ resolve y {
     }
 }
 
-print[Float](y)
-print[Int](3)
+print<Float>(y)
+print<Int>(3)

@@ -17,5 +17,5 @@
 
 sigtype DeferredFloat() -> Float { failure { Never } }
 
-sig f(Thunk[DeferredFloat]) -> Int {}
-func f(t: Thunk[DeferredFloat]) { return force(t) }
+sig f(Thunk<DeferredFloat>) -> Int {}
+func f(t: Thunk<DeferredFloat>) { return force(t) }

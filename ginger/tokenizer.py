@@ -17,7 +17,7 @@ KEYWORDS = {
     "let","var",
 }
 
-SYMBOLS_1 = set("{}():,=.+-*/[]<>")  # one-char
+SYMBOLS_1 = set("{}():,=.+-*/<>")  # one-char
 # special: "->" and "|"
 
 def tokenize(src: str) -> List[Token]:
@@ -59,6 +59,9 @@ def tokenize(src: str) -> List[Token]:
             toks.append(Token("SYM", "|", i))
             i += 1
             continue
+
+        if c in "[]":
+            raise SyntaxError(f"Use <...> for type parameters and arguments at {i}")
 
         # one-char symbols
         if c in SYMBOLS_1:

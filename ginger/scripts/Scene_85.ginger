@@ -16,5 +16,5 @@
 // The public API raises this expected exception; subsequent source is not executed.
 
 guarantee G { op(self: Self) -> Self }
-impl Box[Int] guarantees G { op = builtin core.int.neg }
-impl Box[Int] guarantees G { op = builtin core.int.neg }
+impl Box<Int> guarantees G { op = builtin core.int.neg }
+impl Box<Int> guarantees G { op = builtin core.int.neg }
