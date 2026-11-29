@@ -18,4 +18,4 @@
 
 sigtype InvalidDuplicate() -> Int { failure { IntegerOverflow,IntegerOverflow } }
 
-var t: Thunk[InvalidDuplicate] = thunk(1)
+var t: Thunk<InvalidDuplicate> = thunk(1)

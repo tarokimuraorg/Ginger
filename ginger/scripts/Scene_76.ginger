@@ -19,4 +19,4 @@ sigtype DeferredIntU() -> Int { failure { U } }
 
 failureset U { IntegerOverflow }
 guarantee G { witness(self: Self) -> Self }
-sig op(Thunk[DeferredIntU]) -> Int { require U guarantees G }
+sig op(Thunk<DeferredIntU>) -> Int { require U guarantees G }

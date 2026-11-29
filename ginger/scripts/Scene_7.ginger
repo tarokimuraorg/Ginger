@@ -20,15 +20,15 @@
 
 let x: Int = 2
 
-let a: Int = neg[Int](x)
+let a: Int = neg<Int>(x)
 let b: Int = (-x)
 let c: Int = 1 - (-2)
 let d: Int = 1 - a
 
-print[Int](a)
-print[Int](b)
-print[Int](c)
-print[Int](d)
+print<Int>(a)
+print<Int>(b)
+print<Int>(c)
+print<Int>(d)
 
 //let y: Int = 1 - -2
-//print[Int](y)
+//print<Int>(y)

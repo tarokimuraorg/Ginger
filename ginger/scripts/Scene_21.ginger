@@ -17,11 +17,11 @@
 
 sigtype DeferredInt() -> Int { failure { Never } }
 
-sig good(Thunk[DeferredInt]) -> Int {
+sig good(Thunk<DeferredInt>) -> Int {
 }
 
-func good(t: Thunk[DeferredInt]) {
+func good(t: Thunk<DeferredInt>) {
     return force(t)
 }
 
-print[Int](good(thunk(0)))
+print<Int>(good(thunk(0)))

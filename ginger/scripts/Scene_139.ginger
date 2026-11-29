@@ -18,4 +18,4 @@
 
 sigtype DeferredIntMissing() -> Int { failure { Missing } }
 
-var t: Thunk[DeferredIntMissing] = thunk(1)
+var t: Thunk<DeferredIntMissing> = thunk(1)

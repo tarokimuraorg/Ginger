@@ -89,6 +89,28 @@ func identity(x: T) { return x }
             with self.subTest(source=source), self.assertRaises(SyntaxError):
                 parse(source)
 
+    def test_square_brackets_are_syntax_errors(self):
+        for source in (
+            "type Box[T]",
+            "sigtype Deferred[T]() -> T {}",
+            "sig identity[T](T) -> T {}",
+            "sig f<T>: Contract[T]",
+            "var a: Int = identity[Int](10)",
+            "var t: Thunk[Deferred[Int]] = thunk(10)",
+            "var t: Thunk<Deferred[Int]> = thunk(10)",
+            "var t: Thunk[Int]<IntegerOverflow> = thunk(10)",
+        ):
+            with self.subTest(source=source), self.assertRaisesRegex(SyntaxError, "<.*>"):
+                parse(source)
+
+    def test_nested_thunk_specialization(self):
+        source = """
+var t: Thunk<Deferred<Thunk<Deferred<Int>>>> = thunk(thunk(10))
+var result: Int = force(force(t))
+sigtype Deferred<T> -> T {}
+"""
+        self.assertEqual(run(source).environment["result"].value, 10)
+
     def test_deprecated_failure_postfix_is_not_reintroduced(self):
         with self.assertRaises((SyntaxError, TypecheckError)):
             compile("var t: Thunk<Int><IntegerOverflow> = thunk(1)")

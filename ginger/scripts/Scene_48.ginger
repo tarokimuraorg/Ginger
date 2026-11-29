@@ -30,7 +30,7 @@ failureset AddFailures(T) {
 }
 
 sigtype DeferredInt() -> Int { failure { AddFailures(Int) } }
-sig delayedInt(Int,Int) -> Thunk[DeferredInt] {}
+sig delayedInt(Int,Int) -> Thunk<DeferredInt> {}
 
 func delayedInt(a: Int,b: Int) {
     return thunk(a + b)
@@ -57,7 +57,7 @@ func outerInt(a: Int,b: Int) {
 }
 
 sigtype DeferredFloat() -> Float { failure { AddFailures(Float) } }
-sig delayedFloat(Float,Float) -> Thunk[DeferredFloat] {}
+sig delayedFloat(Float,Float) -> Thunk<DeferredFloat> {}
 
 func delayedFloat(a: Float,b: Float) {
     return thunk(a + b)
@@ -83,10 +83,10 @@ func outerFloat(a: Float,b: Float) {
     return innerFloat(a,b)
 }
 
-print[Int](force(delayedInt(1,2)))
-print[Float](force(delayedFloat(1.0,2.0)))
-print[Int](outerInt(6,4))
-print[Float](outerFloat(2.5,7.4))
+print<Int>(force(delayedInt(1,2)))
+print<Float>(force(delayedFloat(1.0,2.0)))
+print<Int>(outerInt(6,4))
+print<Float>(outerFloat(2.5,7.4))
 var i: Int = outerInt(9007199254740991,1)
 
 resolve i {
@@ -103,5 +103,5 @@ resolve f {
     }
 }
 
-print[Int](i)
-print[Float](f)
+print<Int>(i)
+print<Float>(f)

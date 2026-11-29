@@ -10,7 +10,7 @@ from ginger.pipeline import compile, run
 
 class FailureBlockTests(unittest.TestCase):
     def signature(self, declarations):
-        return 'sig f[T](T) -> T { ' + declarations + ' }'
+        return 'sig f<T>(T) -> T { ' + declarations + ' }'
 
     def test_forms_reuse_flat_ast(self):
         for contents, expected in [
@@ -45,7 +45,7 @@ class FailureBlockTests(unittest.TestCase):
             'failure { IntegerOverflow } when T in BoundedArithmetic',
             'failure { IntegerOverflow',
             'failure { Never when T in BoundedArithmetic }',
-            'failure { IOErr[Int] }', 'failure { IntegerOverflow<Never> }',
+            'failure { IOErr<Int> }', 'failure { IntegerOverflow<Never> }',
         ]:
             with self.subTest(declaration=declaration), self.assertRaises(SyntaxError):
                 parse(self.signature(declaration))
@@ -81,7 +81,7 @@ class FailureBlockTests(unittest.TestCase):
                     'failure { IOErr when T in BoundedArithmetic } }')
 
     def test_representative_addition_value_and_specialized_warnings(self):
-        source = '''sig addBoth[T](T, T) -> T {
+        source = '''sig addBoth<T>(T, T) -> T {
     require T guarantees Addable
     failure {
         IntegerOverflow when T in BoundedArithmetic,
@@ -98,7 +98,7 @@ func addBoth(a: T, b: T) { return a + b }
             stdout, stderr = io.StringIO(), io.StringIO()
             with self.subTest(args=args), redirect_stdout(stdout), redirect_stderr(stderr):
                 typ = 'Float' if '.' in args else 'Int'
-                result = run(source + f'print[{typ}](addBoth[{typ}]({args}))')
+                result = run(source + f'print<{typ}>(addBoth<{typ}>({args}))')
             self.assertEqual(stdout.getvalue(), value)
             self.assertEqual(stderr.getvalue(),
                              'warning[UNHANDLED_FAILURES]: unhandled failures: ' + warning + '\n')

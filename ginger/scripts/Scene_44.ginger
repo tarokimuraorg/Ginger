@@ -25,15 +25,15 @@ sigtype DeferredInt() -> Int { failure { Never } }
 sig effect() -> Int {}
 
 func effect() { 
-    print[Int](7)
+    print<Int>(7)
     return 3 
 }
 
-var t: Thunk[DeferredInt] = thunk(effect())
+var t: Thunk<DeferredInt> = thunk(effect())
 
-print[Int](0)
-print[Int](force(t))
-print[Int](force(t))
+print<Int>(0)
+print<Int>(force(t))
+print<Int>(force(t))
 
 sig snapshot() -> Int {}
 
@@ -43,20 +43,20 @@ func snapshot() {
 
     // thunk(x) は生成時点の値を保持するため、
     // x を再代入しても force(saved) は 1 を返す
-    let saved: Thunk[DeferredInt] = thunk(x)
+    let saved: Thunk<DeferredInt> = thunk(x)
 
     // xは2に更新されるが、savedは1を保持する
     x = 2
 
-    print[Int](x)
+    print<Int>(x)
     return force(saved)
 
 }
 
-print[Int](snapshot())
+print<Int>(snapshot())
 
-var replaceable: Thunk[DeferredInt] = thunk(1)
+var replaceable: Thunk<DeferredInt> = thunk(1)
 
 replaceable = thunk(2)
 
-print[Int](force(replaceable))
+print<Int>(force(replaceable))

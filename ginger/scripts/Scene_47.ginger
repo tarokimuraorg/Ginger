@@ -27,13 +27,13 @@ failureset Calculation {
     IOErr
 }
 
-var narrow: Thunk[DeferredFloatCalculation] = thunk(div(1.0,0.0))
-var wide: Thunk[DeferredFloatCalculation] = narrow
+var narrow: Thunk<DeferredFloatCalculation> = thunk(div(1.0,0.0))
+var wide: Thunk<DeferredFloatCalculation> = narrow
 
 wide = thunk(1.0)
 
 // forceがない為実行エラー
-//print[Int64](wide)
+//print<Int64>(wide)
 
 var x: Float = force(wide)
 
@@ -43,9 +43,9 @@ resolve x {
     }
 }
 
-print[Float](x)
+print<Float>(x)
 
-sig make() -> Thunk[DeferredIntDivideByZero] {
+sig make() -> Thunk<DeferredIntDivideByZero> {
     failure {
         IOErr
     }
@@ -55,4 +55,4 @@ func make() {
     return thunk(2)
 }
 
-print[Int](force(make()))
+print<Int>(force(make()))

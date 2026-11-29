@@ -17,6 +17,6 @@
 
 sigtype DeferredFloat() -> Float { failure { Never } }
 
-sig pair[T](Thunk[DeferredFloat],T) -> T {}
-func pair(a: Thunk[DeferredFloat],b: T) { return b }
-print[Int](pair[Int](thunk(1),2.0))
+sig pair<T>(Thunk<DeferredFloat>,T) -> T {}
+func pair(a: Thunk<DeferredFloat>,b: T) { return b }
+print<Int>(pair<Int>(thunk(1),2.0))

@@ -125,12 +125,12 @@ class BuiltinValueContractTests(unittest.TestCase):
         return evaluator.eval_program(lower_program(parse(source)))
 
     def test_shared_implementation_uses_concrete_type_across_dispatch_paths(self):
-        generic = ('sig opposite[T](T) -> T { require T guarantees Negatable }\n'
-                   'func opposite(x: T) { return neg[T](x) }\n')
+        generic = ('sig opposite<T>(T) -> T { require T guarantees Negatable }\n'
+                   'func opposite(x: T) { return neg<T>(x) }\n')
         for typ, arg in [('Int', '1'), ('Int64', '1i64')]:
             for prefix, expr in [
                     (f'sig direct({typ}) -> {typ} {{ builtin core.int.neg }}\n', f'direct({arg})'),
-                    ('', f'neg[{typ}]({arg})'), (generic, f'opposite[{typ}]({arg})')]:
+                    ('', f'neg<{typ}>({arg})'), (generic, f'opposite<{typ}>({arg})')]:
                 with self.subTest(typ=typ, expr=expr):
                     with patch.dict(BUILTINS, {'core.int.neg': lambda x: INT_MAX + 1}):
                         result = self.evaluate(prefix + f'var x: {typ} = {expr}')
@@ -145,13 +145,13 @@ class BuiltinValueContractTests(unittest.TestCase):
     def test_opaque_types_preserve_payload_through_generic_impl_dispatch(self):
         from test_parameterized_type_identity import CAPABILITY, implementation, use
         payload = Hostile()
-        for typ in ['Box[Int]', 'Box[Float]', 'Box[Box[Int]]', 'Pair[Int, Float]',
-                    'MissingType', 'Box[MissingType]', 'String', 'SomeType[Int]']:
+        for typ in ['Box<Int>', 'Box<Float>', 'Box<Box<Int>>', 'Pair<Int, Float>',
+                    'MissingType', 'Box<MissingType>', 'String', 'SomeType<Int>']:
             for call in ['op', 'relay']:
                 with self.subTest(typ=typ, call=call):
                     with patch.dict(BUILTINS, {'test.make': lambda: payload,
                                                'test.box_int_op': lambda v: v}):
-                        result = self.evaluate('type Box[T]\ntype Pair[T, U]\ntype MissingType\ntype String\ntype SomeType[T]\n' + CAPABILITY + implementation(typ) + use(typ, call))
+                        result = self.evaluate('type Box<T>\ntype Pair<T, U>\ntype MissingType\ntype String\ntype SomeType<T>\n' + CAPABILITY + implementation(typ) + use(typ, call))
                     self.assertIsNone(result.value_contract_violation)
                     self.assertIs(result.environment['result'].value, payload)
 
@@ -159,8 +159,8 @@ class BuiltinValueContractTests(unittest.TestCase):
         expr = parse('var x: Int = 1').items[0].expr
         for payload in [ThunkValue(expr, {}, None, EMPTY_FAILURES)]:
             with patch.dict(BUILTINS, {'test.value': lambda: payload}):
-                result = self.evaluate('sigtype DeferredInt() -> Int { failure { Never } }\nsig make() -> Thunk[DeferredInt] { builtin test.value }\n'
-                                       'var x: Thunk[DeferredInt] = make()')
+                result = self.evaluate('sigtype DeferredInt() -> Int { failure { Never } }\nsig make() -> Thunk<DeferredInt> { builtin test.value }\n'
+                                       'var x: Thunk<DeferredInt> = make()')
             self.assertEqual(result.value_contract_violation.reason, 'wrong_python_type')
             self.assertNotIn('x', result.environment)
             self.assertEqual(result.failure_history, ())
@@ -170,15 +170,15 @@ class BuiltinValueContractTests(unittest.TestCase):
                   'sig f() -> Int { failure { IOErr } }\n'
                   'func f() { return bad() }\n')
         for statement in ['var x: Int = f()', 'var x: Int = 7\nx = f()',
-                          'var x: Float = f()', 'var x: Float = add[Float](f(), 1.0)']:
+                          'var x: Float = f()', 'var x: Float = add<Float>(f(), 1.0)']:
             with self.subTest(statement=statement):
                 later = Mock()
                 with patch.dict(BUILTINS, {'test.value': lambda: True, 'core.int.print': later,
                                            'core.float.add': later}), patch(
                         'ginger.eval.widen_value', wraps=evaluator.widen_value) as widen:
                     recovery = ('' if statement.startswith('var x: Int = 7') else
-                                '\nresolve x { IOErr { print[Int](2) } }')
-                    result = self.evaluate(source + statement + recovery + '\nprint[Int](3)')
+                                '\nresolve x { IOErr { print<Int>(2) } }')
+                    result = self.evaluate(source + statement + recovery + '\nprint<Int>(3)')
                 later.assert_not_called()
                 self.assertFalse(any(call.args[0] is True for call in widen.call_args_list))
                 self.assertIsNotNone(result.value_contract_violation)

@@ -19,7 +19,7 @@
 sigtype DeferredFloat() -> Float { failure { Never } }
 
 var a: Float = div(1.0,0.0)
-var t: Thunk[DeferredFloat] = thunk(a)
+var t: Thunk<DeferredFloat> = thunk(a)
 a = 10.0
-print[Float](force(t))
-print[Int](999)
+print<Float>(force(t))
+print<Int>(999)

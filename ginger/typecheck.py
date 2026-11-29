@@ -583,7 +583,7 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
         arg_expr = call.args[0].expr
 
         if expected is None or not expected.sigtype_name:
-            raise TypecheckError("thunk requires an explicit Thunk[SigTypeName] context")
+            raise TypecheckError("thunk requires an explicit Thunk<SigTypeName> context")
         expected = normalize_types(expected, syms.failuresets)
         result_type = thunk_result(expected, syms)
         result = type_expr(arg_expr, result_type, env, syms, requirements)
