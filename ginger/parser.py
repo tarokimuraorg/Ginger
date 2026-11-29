@@ -125,7 +125,7 @@ class Parser:
         # --- ExprStmt ---
         if (self.match("SYM", "-") or self.match("SYM", "(")
                 or (self.match("IDENT") and self.toks[self.i + 1].kind == "SYM"
-                    and self.toks[self.i + 1].text in ("(", "["))):
+                    and self.toks[self.i + 1].text in ("(", "[", "<"))):
             expr = self.parse_expr()
             return ExprStmt(expr=expr)
         
@@ -144,40 +144,46 @@ class Parser:
     
     def parse_type_params(self):
         params = []
-        if self.match("SYM", "["):
-            self.eat("SYM", "[")
+        if self.match("SYM", "[") or self.match("SYM", "<"):
+            opener = self.cur().text
+            self.eat("SYM", opener)
             params.append(self.eat("IDENT").text)
             while self.match("SYM", ","):
                 self.eat("SYM", ",")
                 params.append(self.eat("IDENT").text)
-            self.eat("SYM", "]")
+            self.eat("SYM", "]" if opener == "[" else ">")
         return tuple(params)
 
     def parse_type(self) -> TypeRef:
         name = self.eat("IDENT").text
         if name == "Thunk":
-            self.eat("SYM", "[")
+            if not (self.match("SYM", "[") or self.match("SYM", "<")):
+                raise SyntaxError("Thunk requires a named sigtype argument")
+            opener = self.cur().text
+            self.eat("SYM", opener)
             contract = self.eat("IDENT").text
             arguments = self.parse_type_arguments()
-            self.eat("SYM", "]")
+            self.eat("SYM", "]" if opener == "[" else ">")
             if self.match("SYM", "<"):
-                raise SyntaxError("legacy Thunk syntax: use Thunk[SigTypeName]")
+                raise SyntaxError("legacy Thunk failure postfix is not supported")
             return TypeRef(name, sigtype_name=contract, sigtype_args=arguments)
         args = self.parse_type_arguments()
-        specs = self.parse_failure_contract() if self.match("SYM", "<") else None
-        return TypeRef(name, args, specs)
+        # Postfix failure contracts are no longer part of source type syntax.
+        # '<...>' is parsed as type arguments; failure contracts use sig bodies.
+        return TypeRef(name, args)
 
     def parse_type_arguments(self):
         args = []
-        if self.match("SYM", "["):
-            self.eat("SYM", "[")
+        if self.match("SYM", "[") or self.match("SYM", "<"):
+            opener = self.cur().text
+            self.eat("SYM", opener)
             while True:
                 args.append(self.parse_type())
                 if self.match("SYM", ","):
                     self.eat("SYM", ",")
                     continue
                 break
-            self.eat("SYM", "]")
+            self.eat("SYM", "]" if opener == "[" else ">")
 
         return tuple(args)
 
@@ -380,9 +386,12 @@ class Parser:
         if not named_contract and self.match("SYM", ":"):
             self.eat("SYM", ":")
             return SigRefDecl(name, self.eat("IDENT").text, type_params, self.parse_type_arguments())
-        self.eat("SYM", "(")
-        params = self.parse_sig_param_types()
-        self.eat("SYM", ")")
+        # Only sigtype can omit '()' to declare a zero-value-argument contract.
+        params = []
+        if not (named_contract and self.match("SYM", "->")):
+            self.eat("SYM", "(")
+            params = self.parse_sig_param_types()
+            self.eat("SYM", ")")
         self.eat("SYM", "->")
         ret = self.parse_type()
 
@@ -658,7 +667,7 @@ class Parser:
 
         if self.match("IDENT"):
             ident = self.eat("IDENT").text
-            type_args = self.parse_type_arguments() if self.match("SYM", "[") else None
+            type_args = self.parse_type_arguments() if (self.match("SYM", "[") or self.match("SYM", "<")) else None
             if type_args is not None or self.match("SYM", "("):
                 self.eat("SYM", "(")
                 args, style = self.parse_args()
