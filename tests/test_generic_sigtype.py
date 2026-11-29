@@ -22,8 +22,9 @@ var c: Int = force(force(outer))
         self.assertEqual(set(build_symbols(parse(source + self.deferred)).sigtypes), {"Deferred"})
 
     def test_declarations(self):
-        with self.assertRaises(SyntaxError):
-            parse("sigtype Bad[T] -> T {}")
+        # Parentheses are optional when the computation takes no value arguments.
+        compile("sigtype Bad[T] -> T {}")
+        compile("sigtype Bad -> Int {}")
         for declaration in ("Bad() -> T", "Bad[T,T]() -> T", "Bad[T](U) -> T",
                             "Bad[T]() -> T[Int]", "Bad[Int]() -> Int", "Bad() -> Self"):
             with self.subTest(declaration=declaration), self.assertRaises(TypecheckError):
