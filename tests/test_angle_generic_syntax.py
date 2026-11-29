@@ -112,5 +112,9 @@ sigtype Deferred<T> -> T {}
         self.assertEqual(run(source).environment["result"].value, 10)
 
     def test_deprecated_failure_postfix_is_not_reintroduced(self):
-        with self.assertRaises((SyntaxError, TypecheckError)):
-            compile("var t: Thunk<Int><IntegerOverflow> = thunk(1)")
+        source = """
+sigtype Deferred -> Int {}
+var t: Thunk<Deferred><IntegerOverflow> = thunk(1)
+"""
+        with self.assertRaisesRegex(SyntaxError, "failure postfix"):
+            compile(source)

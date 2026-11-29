@@ -1,7 +1,8 @@
 // Purpose:
-// Thunk 以外の型に failure postfix は不可
-// Based on tests (source-visible behavior; host/internal assertions remain unit tests):
-// tests/test_thunk_syntax.py::test_non_thunk_postfix_is_rejected_semantically
+// 旧構文で後置 failure 契約を表していた <IntegerOverflow> は、現行構文では Int の型引数として解析される。
+// Int は型引数を受け取らないため、1 個指定すると型引数の個数不一致で TypecheckError になる。
+// 同じ型引数の個数規則を検証する関連テスト:
+// tests/test_type_declarations.py::TypeDeclarationTests::test_exact_arity_at_every_depth
 // Expected stdout (ordered):
 // (empty)
 // Expected warnings (static diagnostic count; braces are one diagnostic):
