@@ -106,8 +106,8 @@ class TypeRef:
 
     def __repr__(self):
         if self.sigtype_name is not None:
-            arguments = f"[{', '.join(map(repr, self.sigtype_args))}]" if self.sigtype_args else ""
-            return f"Thunk[{self.sigtype_name}{arguments}]"
+            arguments = f"<{', '.join(map(repr, self.sigtype_args))}>" if self.sigtype_args else ""
+            return f"Thunk<{self.sigtype_name}{arguments}>"
         return (f"TypeRef(name={self.name!r}, args={self.args!r}, failure_specs={self.failure_specs!r}, "
                 f"latent_failures={self.latent_failures!r}, latent_conditions={self.latent_conditions!r})")
 
