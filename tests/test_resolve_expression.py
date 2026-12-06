@@ -1,6 +1,4 @@
-import io
 import unittest
-from contextlib import redirect_stdout
 
 from ginger.errors import EvalError, TypecheckError
 from ginger.eval import _eval_program_with_context, UninitializedBinding
@@ -21,17 +19,73 @@ class ResolveExpressionTests(unittest.TestCase):
             self.assertTrue(all(e.status is FailureStatus.RESOLVED for e in context.failure_history))
             self.assertEqual(len(context.failure_history), int(expected == '8.0'))
 
-    def test_no_return_continues_then_read_is_fatal(self):
-        source = 'var x: Float = 8.0\nx = resolve div(1.0,0.0) { DivideByZero { print<Int>(3) } }\nprint<Int>(4)'
-        env, context, out = self.run_source(source)
-        self.assertEqual(out, '3\n4\n')
-        self.assertIsInstance(env['x'], UninitializedBinding)
-        self.assertEqual(env['x'].related_event_ids, (1,))
-        self.assertEqual(context.get_event(1).status, FailureStatus.UNRESOLVED)
-        context, env, stream = RuntimeContext(), {}, io.StringIO()
-        with redirect_stdout(stream), self.assertRaisesRegex(EvalError, r'cause event IDs: \(1,\)'):
-            _eval_program_with_context(checked(source + '\nprint<Float>(x)\nprint<Int>(999)')[0], context, env)
-        self.assertEqual(stream.getvalue(), '3\n4\n')
+    def test_each_expression_handler_requires_its_own_return(self):
+        for body in ("", "print<Int>(3)",
+                     "let y: Float = resolve div(2.0,0.0) { DivideByZero { return 1.0 } }"):
+            with self.subTest(body=body), self.assertRaisesRegex(TypecheckError, "requires return"):
+                checked("let x: Float = resolve div(1.0,0.0) { DivideByZero { " + body + " } }")
+
+    def test_scope_and_unreachable_local_write(self):
+        env, context, _ = self.run_source("""
+            let fallback: Float = 8.0
+            let z: Float = resolve div(1.0,0.0) {
+                DivideByZero {
+                    let b: Float = 2.0
+                    var a: Float = fallback
+                    a = div(a,b)
+                    return a
+                    a = div(1.0,0.0)
+                }
+                FloatOverflow { let a: Float = fallback return a }
+            }
+        """)
+        self.assertEqual(set(env), {"fallback", "z"})
+        self.assertEqual(env["z"].value, 4.0)
+        self.assertEqual([event.status for event in context.failure_history], [FailureStatus.RESOLVED])
+        self.assertNotIn((1, "a"), context._binding_writes)
+
+    def test_outer_writes_are_rejected_including_after_return(self):
+        for body in ("y = 5.0 return 1.0", "return 1.0 y = 5.0",
+                     "return resolve div(1.0,0.0) { DivideByZero { y = 5.0 return y } }"):
+            statements = ("var y: Float = 0.0 let z: Float = resolve div(1.0,0.0) "
+                          "{ DivideByZero { " + body + " } }")
+            for source in (statements, "sig f() -> Float {} func f() { " + statements + " return z }"):
+                with self.subTest(source=source), self.assertRaisesRegex(TypecheckError, "outer binding 'y'"):
+                    checked(source)
+
+    def test_handler_visibility_and_existing_declaration_rules(self):
+        prefix = "let z: Float = resolve div(1.0,0.0) { DivideByZero { "
+        for source, message in (
+            (prefix + "let a: Float = 1.0 return a } } print<Float>(a)", "unknown identifier 'a'"),
+            (prefix + "let a: Float = 1.0 return a } FloatOverflow { return a } }", "unknown identifier 'a'"),
+            ("var a: Float = 0.0 " + prefix + "let a: Float = 1.0 return a } }", "already defined"),
+            (prefix + "let a: Float = 0.0 a = 1.0 return a } }", "immutable"),
+            (prefix + "var a: Float = 1.0 return resolve div(1.0,0.0) "
+             "{ DivideByZero { a = 2.0 return a } } } }", "outer binding 'a'"),
+        ):
+            with self.subTest(source=source), self.assertRaisesRegex(TypecheckError, message):
+                checked(source)
+
+    def test_local_statement_recovery(self):
+        env, context, _ = self.run_source("""
+            let z: Float = resolve div(1.0,0.0) { DivideByZero {
+                var a: Float = div(2.0,0.0)
+                resolve a { DivideByZero { a = 3.0 } }
+                return a
+            } }
+        """)
+        self.assertEqual(env["z"].value, 3.0)
+        self.assertEqual([e.status for e in context.failure_history], [FailureStatus.RESOLVED] * 2)
+        self.assertEqual(context.get_event(2).caused_by, 1)
+
+    def test_fatal_handler_local_read_preserves_failure_history(self):
+        program, _ = checked("let z: Float = resolve div(1.0,0.0) { DivideByZero { "
+                             "let a: Float = div(2.0,0.0) return a } }")
+        context = RuntimeContext()
+        with self.assertRaisesRegex(EvalError, "uninitialized"):
+            _eval_program_with_context(program, context, {})
+        self.assertEqual([e.status for e in context.failure_history], [FailureStatus.UNRESOLVED] * 2)
+        self.assertEqual(context.get_event(2).caused_by, 1)
 
     def test_failed_return_preserves_both_events(self):
         env, context, out = self.run_source('var x: Float = resolve div(1.0,0.0) {\n'
