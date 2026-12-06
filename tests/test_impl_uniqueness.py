@@ -110,7 +110,7 @@ class ImplUniquenessTests(unittest.TestCase):
     def test_standard_catalog_pairs_and_every_method_are_preserved(self):
         declarations = [item for item in prelude_items() if isinstance(item, ImplDecl)]
         pairs = [(type_identity_key(item.typ), item.guarantee) for item in declarations]
-        self.assertEqual(len(pairs), 18)
+        self.assertEqual(len(pairs), 19)
         self.assertEqual(len(set(pairs)), len(pairs))
         symbols = build_symbols(Program([]))
         self.assertTrue({'Addable', 'Subtractable', 'Multipliable', 'Negatable', 'Ord', 'Printable'}
