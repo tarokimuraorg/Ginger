@@ -305,10 +305,18 @@ def analyze_local_statements(statements, env, syms, check=None, *, preserve_occu
     origins = []
     independent = []
 
-    def statement(st, scope, latest, sources, protected, path_start):
+    parameters = frozenset(env)
+
+    def known_replacement_value(expr):
+        # Live failed parameters can propagate NoValue despite an empty static
+        # effect. Local binding reads produce a value or stop evaluation.
+        if isinstance(expr, IdentExpr):
+            return expr.name not in parameters
+        return isinstance(expr, (IntLit, Int64Lit, FloatLit))
+
+    def statement(st, scope, latest, sources, protected, path_start, selected=None):
         if isinstance(st, ResolveStmt):
-            resolve(st, scope, latest, sources, protected, path_start)
-            return
+            return resolve(st, scope, latest, sources, protected, path_start, selected)
         if isinstance(st, AssignStmt) and st.name in protected:
             raise TypecheckError(f"cannot assign to outer binding '{st.name}' in resolve handler")
         if check:
@@ -324,12 +332,13 @@ def analyze_local_statements(statements, env, syms, check=None, *, preserve_occu
         origins.append(id(st))
         effects.append(contract)
 
-    def resolve(st, scope, latest, sources, protected, path_start):
+    def resolve(st, scope, latest, sources, protected, path_start, selected):
         handled = resolve_failure_ids(st, scope)
         incoming = latest[st.target]
         binding = scope[st.target]
         possible_failures = set(binding.latest_write_failures)
         possible_writes = set(incoming)
+        recovers_selected = False
         forbidden = protected | (scope.keys() - {st.target})
         # Check common declarations even when no handler could execute them.
         for handler in st.handlers or [None]:
@@ -337,9 +346,16 @@ def analyze_local_statements(statements, env, syms, check=None, *, preserve_occu
             local, writes, values = scope.copy(), latest.copy(), sources.copy()
             for decl in st.declarations:
                 statement(decl, local, writes, values, forbidden, start)
+            nested_recovery = False
             if handler is not None:
+                # This fact belongs only to this alternative. A later target
+                # write changes the effect index, even for the same FailureId.
+                cause = (st.target, incoming, handler.failure_name)
                 for child in handler.body.stmts:
-                    statement(child, local, writes, values, forbidden, start)
+                    before = writes[st.target]
+                    recovered = statement(child, local, writes, values, forbidden, start, cause)
+                    if writes[st.target] != before:
+                        nested_recovery = bool(recovered)
                     if check and isinstance(child, ExprStmt) and diagnostics is None:
                         typ = syms.expression_types[id(child.expr)]
                         if not same_type(typ, TypeRef("Unit")):
@@ -351,8 +367,13 @@ def analyze_local_statements(statements, env, syms, check=None, *, preserve_occu
                 continue
             possible_failures.update(local[st.target].latest_write_failures)
             possible_writes.update(writes[st.target])
+            direct_recovery = writes[st.target] != incoming and not local[st.target].latest_write_failures
             if (diagnostics is None and not preserve_occurrences and len(incoming) == 1
-                    and writes[st.target] != incoming and not local[st.target].latest_write_failures):
+                    and (direct_recovery or nested_recovery)):
+                # Report a guaranteed recovery to the enclosing handler; only
+                # the owner of the original effect may actually subtract it.
+                if selected == cause and (nested_recovery or known_replacement_value(values.get(st.target))):
+                    recovers_selected = True
                 index, = incoming
                 # A nested handler cannot discharge an earlier write on paths
                 # where its enclosing handler never ran.
@@ -371,6 +392,8 @@ def analyze_local_statements(statements, env, syms, check=None, *, preserve_occu
         latest[st.target] = possible_writes
         if possible_writes != incoming:
             sources.pop(st.target, None)
+
+        return recovers_selected
 
     latest = {name: set() for name in env}
     sources = {}
