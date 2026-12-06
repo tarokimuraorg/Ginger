@@ -105,5 +105,6 @@ class ResolveStatementScopeTests(unittest.TestCase):
         source = ("sig f() -> Float {failure {FloatOverflow,FloatUnderflow}} func f() { "
                   "var x: Float = div(1.0,0.0) resolve x {FloatOverflow { "
                   "resolve x {DivideByZero {x = 1.0}} }} return 0.0 }")
-        with self.assertRaisesRegex(TypecheckError, "undeclared failures: DivideByZero"):
+        with self.assertRaisesRegex(TypecheckError, "^func 'f' may propagate undeclared failures: DivideByZero; "
+                                    "declared failures: FloatOverflow, FloatUnderflow$"):
             checked(source)
