@@ -26,10 +26,16 @@ def tokenize(src: str) -> List[Token]:
     i, n = 0, len(src)
 
     def peek(k: int = 0) -> str:
-        return src[i + k] if i + k < n else "\0"
+        pos = i + k
+        if pos >= n:
+            return "\0"
+        char = src[pos]
+        if not char.isascii():
+            raise SyntaxError(f"Non-ASCII character {char!r} (U+{ord(char):04X}) at {pos}")
+        return char
 
     while i < n:
-        c = src[i]
+        c = peek()
 
         # newline
         if c == "\n":
@@ -38,12 +44,13 @@ def tokenize(src: str) -> List[Token]:
             continue
 
         # whitespace
-        if c.isspace():
+        if c in " \t\r\v\f":
             i += 1
             continue
 
         # line comment //
         if c == "/" and peek(1) == "/":
+            # Comment contents are raw Unicode up to the next newline.
             while i < n and src[i] != "\n":
                 i += 1
             continue
