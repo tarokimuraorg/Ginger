@@ -11,7 +11,7 @@ from .ast import (
     RequireClause, RequireIn, RequireGuarantees,
     ConditionalFailureDecl, SigDecl, SigRefDecl, SigTypeDecl, FuncDecl, VarDecl,AssignStmt,BinaryExpr, UnaryMinusExpr,
     BlockStmt, ReturnStmt, Stmt,
-    Expr, CallExpr, IdentExpr, IntLit, Int64Lit, FloatLit,
+    Expr, CallExpr, IdentExpr, IntLit, Int64Lit, FloatLit, StringLit,
     Arg, PosArg, NamedArg,
     ExprStmt, ResolveStmt, ResolveHandler,
 )
@@ -683,6 +683,8 @@ class Parser:
                 raise TypecheckError(f"{typ} literal out of range: {spelling} (expected {low}..{high})")
             value = int(digits)
             return Int64Lit(value) if token.kind == "INT64" else IntLit(value)
+        if self.match("STRING"):
+            return StringLit(self.eat("STRING").text)
         if self.match("FLOAT"):
             text = self.eat("FLOAT").text
             return FloatLit(float(text), source_text=text)

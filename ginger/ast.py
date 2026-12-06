@@ -257,6 +257,7 @@ Expr = Union[
     "UnaryMinusExpr",
     "CallExpr", 
     "IdentExpr", 
+    "StringLit",
     "IntLit",
     "Int64Lit",
     "FloatLit", 
@@ -265,6 +266,10 @@ Expr = Union[
 @dataclass(frozen=True)
 class IdentExpr:
     name: str
+
+@dataclass(frozen=True)
+class StringLit:
+    value: str
 
 @dataclass(frozen=True)
 class IntLit:

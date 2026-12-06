@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from ginger.string_value import STRING_MAX_LENGTH
 from ginger.ast import TypeRef
 from .thunk import ThunkValue
 from ginger.numeric import float_value_error, INT_MIN, INT_MAX, INT64_MIN, INT64_MAX
@@ -83,6 +84,13 @@ def validate_runtime_value(value, return_type: TypeRef, *, implementation, call_
             reason = 'wrong_python_type'
         elif return_type == TypeRef('Float'):
             reason = float_value_error(value)
+    elif return_type == TypeRef('String'):
+        if type(value) is not str:
+            reason = 'wrong_python_type'
+        elif len(value) > STRING_MAX_LENGTH:
+            reason = 'out_of_range'
+        elif any(0xD800 <= ord(char) <= 0xDFFF for char in value):
+            reason = 'invalid_scalar'
     elif return_type in (TypeRef('Ordering'), TypeRef('Slope')):
         if type(value) is not tuple:
             reason = 'wrong_python_type'

@@ -10,7 +10,7 @@ from ginger.symbols_builder import build_symbols
 
 class TypeDeclarationTests(unittest.TestCase):
     def test_catalog_and_compilation_scope(self):
-        standard = {'Int', 'Int64', 'Float', 'Bool', 'Ordering', 'Slope', 'Unit', 'Thunk'}
+        standard = {'Int', 'Int64', 'Float', 'String', 'Bool', 'Ordering', 'Slope', 'Unit', 'Thunk'}
         symbols = build_symbols(parse('type Bee'))
         self.assertEqual(set(symbols.types), standard | {'Bee'})
         self.assertEqual(symbols.types['Bee'], TypeDecl('Bee'))

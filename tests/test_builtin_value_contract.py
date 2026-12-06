@@ -146,12 +146,12 @@ class BuiltinValueContractTests(unittest.TestCase):
         from test_parameterized_type_identity import CAPABILITY, implementation, use
         payload = Hostile()
         for typ in ['Box<Int>', 'Box<Float>', 'Box<Box<Int>>', 'Pair<Int, Float>',
-                    'MissingType', 'Box<MissingType>', 'String', 'SomeType<Int>']:
+                    'MissingType', 'Box<MissingType>', 'SomeType<Int>']:
             for call in ['op', 'relay']:
                 with self.subTest(typ=typ, call=call):
                     with patch.dict(BUILTINS, {'test.make': lambda: payload,
                                                'test.box_int_op': lambda v: v}):
-                        result = self.evaluate('type Box<T>\ntype Pair<T, U>\ntype MissingType\ntype String\ntype SomeType<T>\n' + CAPABILITY + implementation(typ) + use(typ, call))
+                        result = self.evaluate('type Box<T>\ntype Pair<T, U>\ntype MissingType\ntype SomeType<T>\n' + CAPABILITY + implementation(typ) + use(typ, call))
                     self.assertIsNone(result.value_contract_violation)
                     self.assertIs(result.environment['result'].value, payload)
 
