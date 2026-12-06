@@ -70,20 +70,11 @@ def tokenize(src: str) -> List[Token]:
         if c in "[]":
             raise SyntaxError(f"Use <...> for type parameters and arguments at {i}")
 
-        # one-char symbols
-        if c in SYMBOLS_1:
-            toks.append(Token("SYM", c, i))
-            i += 1
-            continue
-
-        # number: Int, Int64, or Float
-        # rule:
-        #   - default Int; integer suffix 'i64' selects Int64
-        #   - digits exponent or digits '.' digits exponent? => Float
-        #   - exponent: ('e' | 'E') ('+' | '-')? digits
-        #   - disallow "1." (enforce "1.0" style)
-        if c.isdigit():
+        # A dot introduces a Float only when followed by a digit.
+        if c.isdigit() or (c == "." and peek(1).isdigit()):
             start = i
+            if c == "0" and peek(1).isdigit():
+                raise SyntaxError(f"Numeric literal has a leading zero at {start}")
             while peek().isdigit():
                 i += 1
 
@@ -111,18 +102,20 @@ def tokenize(src: str) -> List[Token]:
                     i += 1
                 kind = "FLOAT"
 
-            if kind == "FLOAT":
-                if src.startswith("i64", i):
-                    raise SyntaxError(f"i64 suffix requires an integer literal at {start}")
-                toks.append(Token("FLOAT", src[start:i], start))
-                continue
-
             if src.startswith("i64", i):
+                if kind == "FLOAT":
+                    raise SyntaxError(f"i64 suffix requires an integer literal at {start}")
                 i += 3
                 kind = "INT64"
-                if peek().isalnum() or peek() == "_":
-                    raise SyntaxError(f"invalid i64 literal suffix at {start}")
+            if peek().isalnum() or peek() in ("_", "."):
+                raise SyntaxError(f"Invalid numeric literal at {start}")
             toks.append(Token(kind, src[start:i], start))
+            continue
+
+        # one-char symbols
+        if c in SYMBOLS_1:
+            toks.append(Token("SYM", c, i))
+            i += 1
             continue
 
         # identifier / keyword

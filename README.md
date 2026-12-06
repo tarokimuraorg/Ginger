@@ -158,7 +158,7 @@ JSON catalog の guarantees / impls / sigs と builtin ID は維持し、標準�
 
 ## 型・変数・式
 
-通常の整数リテラル `123` は Int、suffix を直接付けた `123i64` は Int64 です。`1.0i64` は無効です。範囲外リテラルは静的に拒否します。既存の leading zero の許容は維持します。
+通常の整数リテラル `123` は Int、suffix を直接付けた `123i64` は Int64 です。`1.0i64` は無効です。範囲外リテラルは静的に拒否します。仮数の整数部分は `0` または `[1-9][0-9]*` です。Int・Int64・Float ともに先頭ゼロは構文エラーで、負号が付いてもこの規則は同じです。正しい表記の整数が型の値域を超える場合は、Python の整数文字列変換設定にかかわらず TypecheckError になります。
 
 | 型 | 範囲 |
 |---|---|
@@ -185,7 +185,7 @@ Int64 に提供する capability は `Negatable`・`Printable`・`Ord`（neg、p
 
 範囲外リテラル（例: `9007199254740992`、`9223372036854775808i64`）は従来どおり静的エラーです。有効な入力から演算した結果の超過だけが runtime の IntegerOverflow になります。Int → Float / Int64 widening 自体に failure は追加しません。`toFloat` にも FloatOverflow はありません。
 
-Float literal は `digits exponent` または `digits "." digits exponent?`、exponent は `("e" | "E") ("+" | "-")? digits` です。`1e3`、`1E3`、`1e+3`、`1e-3`、`1.5e-3` はすべて Float で、`1e3` は `1000.0` と同じ値です。`1` は引き続き Int、`1i64` は Int64 です。`var x: Float = 1` は widening、`var x: Float = 1e0` は最初から Float です。先頭の符号は token に含めず、負数は `-1e3` と書けます。`1e-3` 内の `-` は unary minus ではなく exponent sign です。`-1e-3` は unary minus と FLOAT token `1e-3` に分かれます。`1e` / `1e+` / `1e-`（大文字 E も同様）は `Float exponent requires digits` で拒否します。`1e + (-3)` / `1e - 3` / `1e -3` / `1e + 3` も `1e` が不完全なので無効です。空白を除去したり identifier として再解釈したりしません。`.5` / `1.` / `.5e3` / `1.e3` / `1e3i64`、hex float、Float suffix は受理しません。
+Float は整数部分に指数を付けるか、小数点と1桁以上の数字を使います。小数点の前の整数部分は省略でき、小数部の後に指数を付けられます（例：`.5`、`-.5`、`.5e2`）。指数の先頭ゼロは許可します（`1e03`）。exponent は `("e" | "E") ("+" | "-")? digits` です。`1e3`、`1E3`、`1e+3`、`1e-3`、`1.5e-3` はすべて Float で、`1e3` は `1000.0` と同じ値です。`1` は引き続き Int、`1i64` は Int64 です。`var x: Float = 1` は widening、`var x: Float = 1e0` は最初から Float です。先頭の符号は token に含めず、負数は `-1e3` と書けます。`1e-3` 内の `-` は unary minus ではなく exponent sign です。`-1e-3` は unary minus と FLOAT token `1e-3` に分かれます。`1e` / `1e+` / `1e-`（大文字 E も同様）は `Float exponent requires digits` で拒否します。`1e + (-3)` / `1e - 3` / `1e -3` / `1e + 3` も `1e` が不完全なので無効です。空白を除去したり identifier として再解釈したりしません。`.` / `1.` / `.e3` / `1.e3` / `1e3i64`、hex float、Float suffix は受理しません。
 
 **表現できることと、その型で許容することは別である。** Int と Float は、表現可能な値をすべて受け入れる型ではなく、精度特性と演算結果を予測しやすい通常の数値領域に限定した実用数値型です。Int は安全整数範囲、Float は有限の正規化 binary64 と符号付きゼロに限定します。
 

@@ -26,7 +26,7 @@ class FloatUnderflowTests(unittest.TestCase):
 
     def test_literal_domain_and_source_spelling(self):
         for spelling in ['5e-324', '-5e-324', '1e-308', '2.225073858507201e-308', '1.0', '1e-307', repr(sys.float_info.min), '0.0', '-0.0',
-                         '0e-400', '-0e-400', '000.000E-999999', '0e400']:
+                         '0e-400', '-0e-400', '0.000E-999999', '0e400']:
             with self.subTest(spelling=spelling):
                 result, diagnostics, _ = self.execute(f'var x: Float = {spelling}')
                 self.assertEqual(result.environment['x'].value, float(spelling))
