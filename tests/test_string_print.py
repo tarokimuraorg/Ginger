@@ -4,7 +4,9 @@ from contextlib import redirect_stderr, redirect_stdout
 
 from ginger.ast import TypeRef
 from ginger.errors import TypecheckError
+from ginger.parser import parse
 from ginger.pipeline import run
+from ginger.symbols_builder import build_symbols
 
 
 class StringPrintTests(unittest.TestCase):
@@ -30,8 +32,7 @@ class StringPrintTests(unittest.TestCase):
         cell = result.environment["result"]
         self.assertEqual((cell.typ, cell.value), (TypeRef("Unit"), None))
         self.assertEqual(result.failure_history, ())
-        frames = [f for f in result.call_frames.values() if f.function_name == "print"]
-        self.assertEqual([f.declared_failure_contract for f in frames], [frozenset()])
+        self.assertEqual(build_symbols(parse(source)).sigs["print"].failures, [])
 
     def test_type_mismatch(self):
         for source in ['print<String>(123)', 'print<Int>("123")']:
