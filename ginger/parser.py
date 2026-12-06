@@ -1,4 +1,6 @@
 from typing import List, Optional, Tuple
+from .numeric import INT_MIN, INT_MAX, INT64_MIN, INT64_MAX
+from .errors import TypecheckError
 from .tokenizer import Token, tokenize
 from .ast import (
     ResolveExpr, HandlerReturnStmt,
@@ -668,10 +670,19 @@ class Parser:
                 return CallExpr(callee=ident, args=args, arg_style=style, type_args=type_args)
             return IdentExpr(ident)
 
-        if self.match("INT"):
-            return IntLit(int(self.eat("INT").text))
-        if self.match("INT64"):
-            return Int64Lit(int(self.eat("INT64").text[:-3]))
+        if self.match("INT") or self.match("INT64"):
+            token = self.eat(self.cur().kind)
+            if token.kind == "INT64":
+                digits, typ, low, high = token.text[:-3], "Int64", INT64_MIN, INT64_MAX
+            else:
+                digits, typ, low, high = token.text, "Int", INT_MIN, INT_MAX
+            # Canonical unsigned decimal spellings can be compared before int().
+            limit = str(high)
+            if (len(digits), digits) > (len(limit), limit):
+                spelling = digits if len(digits) <= len(limit) + 1 else digits[:len(limit)] + "..."
+                raise TypecheckError(f"{typ} literal out of range: {spelling} (expected {low}..{high})")
+            value = int(digits)
+            return Int64Lit(value) if token.kind == "INT64" else IntLit(value)
         if self.match("FLOAT"):
             text = self.eat("FLOAT").text
             return FloatLit(float(text), source_text=text)

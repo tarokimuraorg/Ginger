@@ -34,7 +34,8 @@ class BoundedIntegerTests(unittest.TestCase):
         for source in ['1.0i64', '1i64foo', '1i64_', '1 i64']:
             with self.subTest(source=source), self.assertRaises(SyntaxError):
                 checked(f'var x: Int64 = {source}')
-        self.assertEqual(self.values('var x: Int64 = 001i64')['x'].value, 1)
+        with self.assertRaisesRegex(SyntaxError, 'leading zero'):
+            self.values('var x: Int64 = 001i64')
 
     def test_matrix(self):
         for actual in ['Int', 'Int64', 'Float']:

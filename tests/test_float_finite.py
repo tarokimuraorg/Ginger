@@ -46,7 +46,7 @@ class FloatFiniteTests(unittest.TestCase):
         return result, diagnostics, stdout.getvalue()
 
     def test_exponent_spellings_tokens_ast_lowering_and_values(self):
-        for mantissa in ['1', '1.0', '1.5', '001.5']:
+        for mantissa in ['1', '1.0', '1.5', '.5']:
             for marker in ['e', 'E']:
                 for exponent in ['3', '+3', '-3', '10', '+10', '-10']:
                     spelling = mantissa + marker + exponent
@@ -104,7 +104,7 @@ class FloatFiniteTests(unittest.TestCase):
                         parse(f'print<Int>( {spelling})')
 
     def test_excluded_float_syntax(self):
-        for spelling in ['.5e3', '.e3', '1.e3', '1.', '.5', '1e3i64', '1.0e3i64', '1i64e3']:
+        for spelling in ['001.5e3', '.e3', '1.e3', '1.', '001.5', '1e3i64', '1.0e3i64', '1i64e3']:
             with self.subTest(spelling=spelling), self.assertRaises(SyntaxError):
                 parse(f'print<Int>({spelling})')
 
@@ -123,14 +123,14 @@ class FloatFiniteTests(unittest.TestCase):
             self.assertEqual(lower_program(parse(f'print<Int>((-{spelling}))')).items[0].expr.args[0].expr.args, lower_program(parse(f'print<Int>(neg<Float>({spelling}))')).items[0].expr.args[0].expr.args)
 
     def test_numeric_and_identifier_token_regressions(self):
-        for spelling, kind in [('1', 'INT'), ('123', 'INT'), ('001', 'INT'),
-                               ('1i64', 'INT64'), ('001i64', 'INT64'),
-                               ('0.0', 'FLOAT'), ('1.0', 'FLOAT'), ('001.0', 'FLOAT'),
+        for spelling, kind in [('1', 'INT'), ('123', 'INT'), ('0', 'INT'),
+                               ('1i64', 'INT64'), ('0i64', 'INT64'),
+                               ('0.0', 'FLOAT'), ('1.0', 'FLOAT'), ('.0', 'FLOAT'),
                                ('123e2', 'FLOAT'), ('energy', 'IDENT'), ('Energy', 'IDENT'),
                                ('nan', 'IDENT'), ('inf', 'IDENT'), ('infinity', 'IDENT')]:
             with self.subTest(spelling=spelling):
                 self.assertEqual(tokenize(spelling)[0].kind, kind)
-        result, _, _ = self.execute('var energy: Int = 001\nvar Energy: Int64 = 001i64')
+        result, _, _ = self.execute('var energy: Int = 1\nvar Energy: Int64 = 1i64')
         self.assertEqual(result.environment['energy'].value, 1)
         self.assertEqual(result.environment['Energy'].value, 1)
 
