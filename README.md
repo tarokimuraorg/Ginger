@@ -49,7 +49,22 @@ var delayed: Thunk<Deferred<Int>> = thunk(10)
 python3 -B -m ginger.main
 ```
 
-現在の `ginger/main.py` は `ginger/scripts/Scene_3.ginger` を固定で読み込み、標準出力へ `-1`、`0.0` の順に出力します。DivideByZero が1件発生しますが、resolve により resolved となり履歴に残ります。静的警告・未解決イベントの表示はなく、標準エラー出力は空、終了コードは0です。入力ファイルを引数で指定する CLI はありません。`-B` は Python のバイトコードキャッシュ生成を抑止します。
+このコマンドは標準デモとして `ginger/scripts/Scene_3.ginger` を実行します。`ginger.main` では入力ファイルを引数で選択できません。`-B` は Python のバイトコードキャッシュ生成を抑止します。
+
+標準出力には次の2行が表示されます。
+
+```text
+-1
+0.0
+```
+
+標準エラーには、`FloatOverflow` と `FloatUnderflow` の可能性を示す静的警告が1件表示されます。
+
+```text
+warning[UNHANDLED_FAILURES]: unhandled failures: FloatOverflow, FloatUnderflow
+```
+
+実行時には `div(1.0, 0.0)` で `DivideByZero` が1件発生し、`resolve` で回復されます。履歴には回復済みのイベントが残り、終了時の未解決イベントは0件、終了コードは `0` です。
 
 別のサンプルは Python API から実行できます。次の例もプロジェクトルートで実行します。
 

@@ -1,4 +1,6 @@
 import io
+import subprocess
+import sys
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
 from dataclasses import FrozenInstanceError
@@ -156,6 +158,19 @@ class ExecutionResultTests(unittest.TestCase):
                              'var x: Float = broken()\n'
                              'resolve x { DivideByZero { x = 9 } }\nprint<Int>(3)')
         self.assertIs(caught.exception, error)
+
+    def test_standard_demo_runs_scene_3(self):
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "ginger.main"],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "-1\n0.0\n")
+        self.assertEqual(result.stderr, "warning[UNHANDLED_FAILURES]: "
+                         "unhandled failures: FloatOverflow, FloatUnderflow\n")
 
     def test_cli_diagnostics_and_exit_codes(self):
         cases = [('', 0, ''),
