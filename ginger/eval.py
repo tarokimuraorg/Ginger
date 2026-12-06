@@ -27,6 +27,7 @@ from .ast import (
     IntLit,
     Int64Lit,
     FloatLit,
+    StringLit,
     BlockStmt,
     ReturnStmt,
     ExprStmt,
@@ -268,6 +269,9 @@ def eval_expr(expr: Expr, env: Dict[str, Binding], syms, outer: Optional[Dict[st
 
     if isinstance(expr, (IntLit, Int64Lit)):
         return EvalResult(ProducedValue(int(expr.value)))
+
+    if isinstance(expr, StringLit):
+        return EvalResult(ProducedValue(expr.value))
 
     if isinstance(expr, FloatLit):
         return EvalResult(ProducedValue(float(expr.value)))

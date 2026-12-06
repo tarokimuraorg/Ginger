@@ -1,9 +1,10 @@
 from dataclasses import dataclass
 from typing import List
+from unicodedata import category
 
 @dataclass(frozen=True)
 class Token:
-    kind: str   # KW, IDENT, SYM, INT, INT64, FLOAT, EOF, NEWLINE
+    kind: str   # KW, IDENT, SYM, INT, INT64, FLOAT, STRING, EOF, NEWLINE
     text: str
     pos: int
 
@@ -19,6 +20,29 @@ KEYWORDS = {
 
 SYMBOLS_1 = set("{}():,=.+-*/<>")  # one-char
 # special: "->" and "|"
+
+_ESCAPES = {'"': '"', '\\': '\\', 'n': '\n', 't': '\t', 'r': '\r'}
+
+
+def _read_string(src: str, start: int) -> tuple[str, int]:
+    chars = []
+    i = start + 1
+    while i < len(src):
+        char = src[i]
+        if char == '"':
+            return ''.join(chars), i + 1
+        if char == '\\':
+            i += 1
+            if i == len(src) or src[i] not in _ESCAPES:
+                raise SyntaxError(f"Invalid String escape at {i - 1}")
+            char = _ESCAPES[src[i]]
+        # isspace also includes four extra Cc characters, all forbidden here.
+        elif category(char) in ('Cc', 'Cs') or (char.isspace() and char not in (' ', '\u3000')):
+            raise SyntaxError(f"Invalid String character U+{ord(char):04X} at {i}")
+        chars.append(char)
+        i += 1
+    raise SyntaxError(f"Unterminated String literal at {start}")
+
 
 def tokenize(src: str) -> List[Token]:
 
@@ -46,6 +70,12 @@ def tokenize(src: str) -> List[Token]:
         # whitespace
         if c in " \t\r\v\f":
             i += 1
+            continue
+
+        if c == '"':
+            start = i
+            value, i = _read_string(src, start)
+            toks.append(Token("STRING", value, start))
             continue
 
         # line comment //

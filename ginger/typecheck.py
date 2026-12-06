@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Dict, Optional, Sequence
 from .errors import TypecheckError
 from .type_identity import bind_type, type_identity_key
+from .string_value import STRING_MAX_LENGTH
 from .numeric import float_value_error, can_widen, INT_MIN, INT_MAX, INT64_MIN, INT64_MAX
 from .builtin import builtin_failure_contract
 from .symbols_builder import build_symbols, thunk_result, normalize_types, ResolvedCall, _same_type, signature_contract
@@ -25,6 +26,7 @@ from .ast import (
     IntLit,
     Int64Lit,
     FloatLit,
+    StringLit,
     ExprStmt,
     ResolveStmt,
     FuncDecl,
@@ -56,7 +58,7 @@ def latent_contract(typ: TypeRef) -> FailureContract:
 
 
 def symbolic_effect_expr(expr: Expr, env: Dict[str, Binding], syms) -> FailureContract:
-    if isinstance(expr, (IntLit, Int64Lit, FloatLit, IdentExpr)):
+    if isinstance(expr, (IntLit, Int64Lit, FloatLit, StringLit, IdentExpr)):
         return FailureContract()
     if isinstance(expr, ResolveExpr):
         return union_contracts(symbolic_effect_expr(expr.expr, env, syms), *(
@@ -312,7 +314,7 @@ def analyze_local_statements(statements, env, syms, check=None, *, preserve_occu
         # effect. Local binding reads produce a value or stop evaluation.
         if isinstance(expr, IdentExpr):
             return expr.name not in parameters
-        return isinstance(expr, (IntLit, Int64Lit, FloatLit))
+        return isinstance(expr, (IntLit, Int64Lit, FloatLit, StringLit))
 
     def statement(st, scope, latest, sources, protected, path_start, selected=None):
         if isinstance(st, ResolveStmt):
@@ -468,6 +470,15 @@ def _type_expr(expr: Expr, expected: Optional[TypeRef], env: Dict[str, Binding],
         return typ
 
     # literals
+    if isinstance(expr, StringLit):
+        length = len(expr.value)
+        if length > STRING_MAX_LENGTH:
+            raise TypecheckError(f"String literal length {length} exceeds {STRING_MAX_LENGTH}")
+        t = TypeRef("String")
+        if expected is not None and not compatible(t, expected):
+            raise TypecheckError(f"type mismatch: expected {expected}, got {t}")
+        return t
+
     if isinstance(expr, (IntLit, Int64Lit)):
     
         is64 = isinstance(expr, Int64Lit)

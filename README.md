@@ -8,7 +8,20 @@ Ginger は、Python で実装された独自のプログラミング言語処理
 
 識別子、キーワード、数値リテラル、演算子、構文記号、空白・改行には、既存の文法で認めた ASCII 文字だけを使用できます。数値の数字は `0`〜`9` です。構文中の非 ASCII 文字は字句解析エラーになり、Unicode 正規化や全角・半角変換は行いません。
 
-`//` から行末までのコメントには、日本語や絵文字を含む Unicode 文字を記述できます。将来の文字列リテラルでも Unicode を許可する方針ですが、文字列リテラルの構文は現在未実装です。
+`//` から行末までのコメントには、日本語や絵文字を含む Unicode 文字を記述できます。
+## String 型
+
+標準型の `String` は、0〜65,535 個の Unicode スカラー値を順に保持する不変の値です。正規化は行いません。たとえば「👩‍💻」は 3 スカラー値です。
+
+```ginger
+var message: String = "こんにちは🍮"
+message = "Goodbye"
+let url: String = "https://example.com"
+```
+
+リテラルはダブルクォートで囲み、1 行で記述します。内部の `//` は値の一部です。使用できるエスケープは `\"`、`\\`、`\n`、`\t`、`\r` の 5 種類です。制御文字とサロゲートの直接記述は禁止し、空白の直接記述は半角・全角スペースに限ります。不正な表記は `SyntaxError`、エスケープ解釈後の長さの超過は `TypecheckError` になります。
+
+`var` には再代入でき、`let` への再代入や他の型との暗黙変換は型検査で拒否されます。`print<String>`、`eq<String>`、文字列連結は未実装です。
 
 ## 型パラメータの構文
 
@@ -256,7 +269,7 @@ return 式でもgeneric呼び出しには型引数が必要です。戻り値に
 
 内部 catalog / AST で構築した独自 builtin sig は自身の failure 宣言を維持し、Python 実装から自動推論しません。例えば標準 `core.int.add` を直接参照する独自 sig でも、呼び出し側へ IntegerOverflow を公開する責任は宣言側にあります。標準実装 ID を参照しただけで標準の conditional contract を自動付与しません。runtime の標準算術結果検査は実行され、alias 自身の契約にない failure を送出した場合は FailureContractViolation になります。Float 実装の alias も、add / sub は FloatOverflow、mul / div は FloatOverflow / FloatUnderflow、div はさらに DivideByZero の宣言を自身で持つ必要があります。
 
-builtin return validation は Int / Int64 の exact Python int と範囲、Float の exact Python float と有限であること、Bool、Ordering、Slope、Unit を検証します。Float の型違い（int / bool / None / float subclass など）は `wrong_python_type`、NaN / ±inf は `non_finite` reason の ValueContractViolation です。subnormal は builtin / custom builtin 戻り値、初期化・再代入・読み出し、関数引数・戻り値、Thunk / force、外部実行 API の各境界で正常値です。ValueContractViolation は fatal で FailureEvent を作らず、resolve 不可、不正値を公開せず、`ExecutionResult.value_contract_violation` に記録します。登録済みの Box / Pair などの opaque 型は従来どおり通過し、String semantics も変更しません。
+builtin return validation は Int / Int64 の exact Python int と範囲、Float の exact Python float と有限であること、Bool、Ordering、Slope、Unit を検証します。Float の型違い（int / bool / None / float subclass など）は `wrong_python_type`、NaN / ±inf は `non_finite` reason の ValueContractViolation です。subnormal は builtin / custom builtin 戻り値、初期化・再代入・読み出し、関数引数・戻り値、Thunk / force、外部実行 API の各境界で正常値です。ValueContractViolation は fatal で FailureEvent を作らず、resolve 不可、不正値を公開せず、`ExecutionResult.value_contract_violation` に記録します。登録済みの Box / Pair などの opaque 型は従来どおり通過します。String は Python の str と型が完全に一致し、スカラー値の範囲と長さを満たすことを検証します。
 
 Phase 3C では custom builtin の `Thunk<SigTypeName>` return を後述の handle adapter で internal value に戻した後、Phase 2.5 の共通 `validate_runtime_value` を適用します。`isinstance(value, ThunkValue)` を要求し、保存された `potential_failure_contract` が公開 TypeRef の `latent_failures` 以下であることを、正規化済み FailureSet の包含関係で検証します。外形違反は `wrong_python_type`、保存契約の超過は `contract_mismatch` の ValueContractViolation です。内部式はこの時点では評価しません。
 
@@ -978,7 +991,7 @@ print<Int>(x)
 | スコープ | 関数外変数への参照は通常の型検査で拒否。評価器には外側環境を参照する処理が残る |
 | 関数内ローカル変数 | 型注釈付き let / var と var 再代入に対応。local resolve に対応。型注釈省略は未対応 |
 | CLI | main がサンプル固定。入力パス指定の CLI は未実装 |
-| String・制御構文など | 文字列リテラル、条件分岐、ループ、ユーザー定義データ構造は未実装。String の実行時処理や builtin は一部存在する |
+| String・制御構文など | String はリテラルと変数への格納・再代入に対応。条件分岐、ループ、ユーザー定義データ構造は未実装 |
 
 未実装項目は、今後追加すべき必須機能を意味しません。対象に含めるかどうかも含め、別途判断が必要です。
 

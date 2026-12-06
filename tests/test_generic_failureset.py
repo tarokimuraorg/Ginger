@@ -67,7 +67,7 @@ class GenericFailureSetTests(unittest.TestCase):
     def test_concrete_expansion_and_empty_contract(self):
         for typ, expected in [('Int', INTEGER), ('Float', FLOAT), ('String', EMPTY_FAILURES)]:
             with self.subTest(typ=typ):
-                syms = build_symbols(parse('type String\n' + DEFINITION +
+                syms = build_symbols(parse(DEFINITION +
                     f'sigtype D() -> {typ} {{ failure {{ AddFailures({typ}) }} }} sig f() -> Thunk<D> '
                     f'{{ failure {{ AddFailures({typ}) }} }}'))
                 self.assertEqual(signature_contract(syms, 'f'), FailureContract(expected))
