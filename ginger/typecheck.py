@@ -456,16 +456,17 @@ def _type_expr(expr: Expr, expected: Optional[TypeRef], env: Dict[str, Binding],
             if fid in seen:
                 raise TypecheckError(f"duplicate failure '{handler.failure_name}' in resolve")
             seen.add(fid)
+            if not any(isinstance(st, HandlerReturnStmt) for st in handler.body.stmts):
+                raise TypecheckError(f"resolve expression handler '{handler.failure_name}' requires return")
+
             def check_handler(st, local):
+                if isinstance(st, AssignStmt) and st.name in env:
+                    raise TypecheckError(f"cannot assign to outer binding '{st.name}' in resolve expression handler")
                 if isinstance(st, HandlerReturnStmt):
                     type_expr(st.expr, typ, local, syms, requirements)
                 else:
                     typecheck_binding_or_expression(st, local, syms, requirements)
-            local = env.copy()
-            analyze_local_statements(handler.body.stmts, local, syms, check_handler)
-            for name, binding in env.copy().items():
-                env[name] = Binding(binding.ty, binding.mutable, union_failures(
-                    binding.latest_write_failures, local[name].latest_write_failures))
+            analyze_local_statements(handler.body.stmts, env.copy(), syms, check_handler)
         return typ
 
     # literals

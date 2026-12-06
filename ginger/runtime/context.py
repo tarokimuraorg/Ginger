@@ -1,5 +1,7 @@
 """Execution bookkeeping and boundary contract validation."""
 
+from collections import ChainMap
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from contextvars import ContextVar
 from types import MappingProxyType
@@ -75,17 +77,34 @@ class RuntimeContext:
         self._calls: dict[int, CallFrame] = {}
         self._incomplete_statements: list[IncompleteStatement] = []
         self._binding_writes: dict[tuple[int, str], BindingWrite] = {}
+        self._handler_writes = {}
         self._current_call: ContextVar[int | None] = ContextVar("ginger_current_call", default=None)
         self._handling_event: ContextVar[int | None] = ContextVar("ginger_handling_event", default=None)
 
+    @contextmanager
+    def handler_binding_scope(self):
+        """Isolate handler-local writes while retaining enclosing reads and callee history."""
+        call_id = self.current_call_id
+        previous = self._handler_writes.get(call_id)
+        self._handler_writes[call_id] = ChainMap({}, self._binding_writes if previous is None else previous)
+        try:
+            yield
+        finally:
+            if previous is None:
+                del self._handler_writes[call_id]
+            else:
+                self._handler_writes[call_id] = previous
+
     def binding_write(self, name: str) -> BindingWrite:
-        return self._binding_writes.get((self.current_call_id, name), BindingWrite())
+        writes = self._handler_writes.get(self.current_call_id, self._binding_writes)
+        return writes.get((self.current_call_id, name), BindingWrite())
 
     def record_binding_write(self, name: str, cause_event_ids: tuple[int, ...] = ()) -> None:
         previous = self.binding_write(name)
         for event_id in cause_event_ids:
             self.get_event(event_id)
-        self._binding_writes[self.current_call_id, name] = BindingWrite(
+        writes = self._handler_writes.get(self.current_call_id, self._binding_writes)
+        writes[self.current_call_id, name] = BindingWrite(
             tuple(cause_event_ids), previous.successful_writes + (not cause_event_ids))
 
     def _issue_thunk_handle(self, thunk: "ThunkValue", public_type: TypeRef) -> ThunkHandle:

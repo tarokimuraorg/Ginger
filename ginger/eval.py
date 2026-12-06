@@ -236,22 +236,18 @@ def eval_expr(expr: Expr, env: Dict[str, Binding], syms, outer: Optional[Dict[st
         if handler is None or event.status is FailureStatus.RESOLVED:
             return original
         first_event = context.next_event_id
-        local = env.copy()
-        replacement = None
-        try:
+        with context.handler_binding_scope():
             try:
-                context.run_handler(event_id, lambda: eval_block(handler.body, local, syms, outer))
+                context.run_handler(event_id, lambda: eval_block(handler.body, env.copy(), syms, outer))
             except HandlerReturnSignal as signal:
                 replacement = signal
-        finally:
-            for name in env:
-                env[name] = local[name]
+            else:
+                raise EvalError("resolve expression handler completed without return")
         ids = tuple(dict.fromkeys((*original.related_event_ids,
             *(e.event_id for e in context.failure_history if e.event_id >= first_event),
-            *(replacement.result.related_event_ids if replacement else ()))))
-        if replacement is None or isinstance(replacement.result.value_result, NoValue):
-            return EvalResult(NoValue(), ids, replacement.result.cause_event_id
-                              if replacement else original.cause_event_id)
+            *replacement.result.related_event_ids)))
+        if isinstance(replacement.result.value_result, NoValue):
+            return EvalResult(NoValue(), ids, replacement.result.cause_event_id)
         value = prepare_typed_value(replacement.result.value_result.value, replacement.typ,
                                     expression_type(expr, env, syms),
                                     boundary="resolve_return", implementation="resolve")

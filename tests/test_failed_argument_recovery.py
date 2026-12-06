@@ -220,10 +220,11 @@ class FailedArgumentRecoveryTests(unittest.TestCase):
         self.assertEqual(caught.exception.event_id, 1)
         self.assert_events(context)
 
-    def test_handler_without_return_retains_original_cause(self):
-        _, context, _ = self.run_source('var x: Float = resolve div(1.0,0.0) { DivideByZero {\n'
-            'print<Float>(div(2.0,0.0)) } }\nresolve x { DivideByZero { x = 3.0 } }')
-        self.assert_events(context, (1,), 2)
+    def test_handler_without_return_is_rejected_before_recovery(self):
+        source = ('var x: Float = resolve div(1.0,0.0) { DivideByZero {\n'
+                  'print<Float>(div(2.0,0.0)) } }\nresolve x { DivideByZero { x = 3.0 } }')
+        with self.assertRaisesRegex(TypecheckError, "requires return"):
+            checked(source)
 
     def test_failed_handler_return_uses_its_direct_cause(self):
         source = ('sig first(Float,Float) -> Float {}\nfunc first(a: Float,b: Float) { return a }\n'
