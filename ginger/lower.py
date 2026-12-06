@@ -31,6 +31,7 @@ def lower_toplevel(it: TopLevel) -> TopLevel:
     if isinstance(it, ResolveStmt):
         return ResolveStmt(
             target=it.target,
+            declarations=[lower_toplevel(decl) for decl in it.declarations],
             handlers=[ResolveHandler(failure_name=h.failure_name, body=lower_block(h.body))
                       for h in it.handlers],
         )

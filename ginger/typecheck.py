@@ -142,8 +142,6 @@ def resolve_failure_ids(item, env):
     binding = env[item.target]
     if not binding.mutable:
         raise TypecheckError(f"cannot resolve immutable binding '{item.target}'; target must be var")
-    if not binding.latest_write_failures:
-        raise TypecheckError(f"cannot resolve '{item.target}': latest write has no declared or inferred failures")
     resolve_failures = set()
     for handler in item.handlers:
         try:
@@ -152,23 +150,13 @@ def resolve_failure_ids(item, env):
             raise TypecheckError(f"unknown failure '{handler.failure_name}' in resolve") from None
         if fid in resolve_failures:
             raise TypecheckError(f"duplicate failure '{handler.failure_name}' in resolve")
-        if fid not in binding.latest_write_failures:
+        if binding.latest_write_failures and fid not in binding.latest_write_failures:
             raise TypecheckError(
                 f"cannot resolve '{handler.failure_name}': latest write of '{item.target}' "
                 f"has no declared or inferred {handler.failure_name} failure"
             )
         resolve_failures.add(fid)
     return resolve_failures
-
-
-def merge_latest_writes(env, latest, incoming_env, incoming_latest, branches):
-    """Join the unexecuted path and each handler's final write."""
-    for name, original in incoming_env.items():
-        env[name] = Binding(original.ty, original.mutable, union_failures(
-            original.latest_write_failures,
-            *(branch[name].latest_write_failures for branch, _ in branches)))
-        latest[name] = set(incoming_latest[name]).union(
-            *(writes[name] for _, writes in branches))
 
 
 def typecheck_program(prog, diags: Diagnostics, *, syms=None) -> Dict[str, Binding]:
@@ -178,41 +166,10 @@ def typecheck_program(prog, diags: Diagnostics, *, syms=None) -> Dict[str, Bindi
         prog = normalize_types(prog, syms.failuresets)
     typecheck_func_bodies(syms)
     env: Dict[str, Binding] = {}
-    # Defer warnings until later resolve statements have contributed coverage.
-    # Each entry belongs to one source statement; handler effects stay separate.
-    warning_effects: list[FailureSet] = []
-    latest_warnings: dict[str, set[int]] = {}
-
-    def check_statement(stmt):
-        eff = typecheck_binding_or_expression(stmt, env, syms)
-        if isinstance(stmt, (VarDecl, AssignStmt)):
-            latest_warnings[stmt.name] = {len(warning_effects)}
-        warning_effects.append(eff)
-
-    for item in prog.items:
-        if isinstance(item, ResolveStmt):
-            resolve_failures = resolve_failure_ids(item, env)
-            for index in latest_warnings[item.target]:
-                warning_effects[index] = warning_effects[index] - resolve_failures
-            # Handlers are alternatives and may not execute. Retain the incoming
-            # write plus each branch's final write, never intermediate writes.
-            incoming_env = env.copy()
-            incoming_warnings = latest_warnings.copy()
-            branches = []
-            for handler in item.handlers:
-                env.update(incoming_env)
-                latest_warnings.update(incoming_warnings)
-                for stmt in handler.body.stmts:
-                    check_statement(stmt)
-                branches.append((env.copy(), latest_warnings.copy()))
-            merge_latest_writes(env, latest_warnings, incoming_env, incoming_warnings, branches)
-        elif isinstance(item, (VarDecl, AssignStmt, ExprStmt)):
-            check_statement(item)
-
-    for eff in warning_effects:
-        if eff:
-            names = ', '.join(sorted(f.value for f in eff))
-            diags.warn("UNHANDLED_FAILURES", f"unhandled failures: {names}")
+    statements = [item for item in prog.items if isinstance(item, (ResolveStmt, VarDecl, AssignStmt, ExprStmt))]
+    analyze_local_statements(statements, env, syms,
+                             lambda st, local: typecheck_binding_or_expression(st, local, syms),
+                             diagnostics=diags)
     return env
 
 
@@ -341,78 +298,96 @@ def may_leave_independent_pending(expr, syms, sources, visiting=frozenset()):
     return False
 
 
-def analyze_local_statements(statements, env, syms, check=None, *, preserve_occurrences=False):
-    """Retain statement history and merge incoming/handler latest-write paths.
-
-    Effects keep their symbolic clauses. Only a failure-free final target write
-    discharges its matching cause; handler effects and older writes survive.
-    The checking pass also visits unreachable statements for existing diagnostics.
-    """
+def analyze_local_statements(statements, env, syms, check=None, *, preserve_occurrences=False,
+                             diagnostics=None):
+    """Track latest writes per execution path, keeping effects from earlier writes."""
     effects = []
+    origins = []
     independent = []
-    sources = {}
-    latest = {name: set() for name in env}
 
-    def statement(st):
+    def statement(st, scope, latest, sources, protected, path_start):
+        if isinstance(st, ResolveStmt):
+            resolve(st, scope, latest, sources, protected, path_start)
+            return
+        if isinstance(st, AssignStmt) and st.name in protected:
+            raise TypecheckError(f"cannot assign to outer binding '{st.name}' in resolve handler")
         if check:
-            check(st, env)
-        contract = symbolic_effect_expr(st.expr, env, syms)
+            check(st, scope)
+        contract = symbolic_effect_expr(st.expr, scope, syms)
+        independent.append(diagnostics is None and may_leave_independent_pending(st.expr, syms, sources))
         if isinstance(st, (VarDecl, AssignStmt)):
-            binding = env.get(st.name)
-            typ = st.typ if isinstance(st, VarDecl) else binding.ty
-            mutable = st.mutable if isinstance(st, VarDecl) else binding.mutable
-            env[st.name] = Binding(typ, mutable, contract.potential_failures())
+            typ = st.typ if isinstance(st, VarDecl) else scope[st.name].ty
+            mutable = st.mutable if isinstance(st, VarDecl) else scope[st.name].mutable
+            scope[st.name] = Binding(typ, mutable, contract.potential_failures())
             latest[st.name] = {len(effects)}
-        independent.append(may_leave_independent_pending(st.expr, syms, sources))
-        if isinstance(st, (VarDecl, AssignStmt)):
             sources[st.name] = st.expr
+        origins.append(id(st))
         effects.append(contract)
 
+    def resolve(st, scope, latest, sources, protected, path_start):
+        handled = resolve_failure_ids(st, scope)
+        incoming = latest[st.target]
+        binding = scope[st.target]
+        possible_failures = set(binding.latest_write_failures)
+        possible_writes = set(incoming)
+        forbidden = protected | (scope.keys() - {st.target})
+        # Check common declarations even when no handler could execute them.
+        for handler in st.handlers or [None]:
+            start = len(effects)
+            local, writes, values = scope.copy(), latest.copy(), sources.copy()
+            for decl in st.declarations:
+                statement(decl, local, writes, values, forbidden, start)
+            if handler is not None:
+                for child in handler.body.stmts:
+                    statement(child, local, writes, values, forbidden, start)
+                    if check and isinstance(child, ExprStmt) and diagnostics is None:
+                        typ = syms.expression_types[id(child.expr)]
+                        if not same_type(typ, TypeRef("Unit")):
+                            raise TypecheckError(f"only Unit expression are allowed as statements, got '{typ}'")
+            if handler is None or not scope[st.target].latest_write_failures:
+                del effects[start:]
+                del independent[start:]
+                del origins[start:]
+                continue
+            possible_failures.update(local[st.target].latest_write_failures)
+            possible_writes.update(writes[st.target])
+            if (diagnostics is None and not preserve_occurrences and len(incoming) == 1
+                    and writes[st.target] != incoming and not local[st.target].latest_write_failures):
+                index, = incoming
+                # A nested handler cannot discharge an earlier write on paths
+                # where its enclosing handler never ran.
+                if index >= path_start and not independent[index]:
+                    fid = FailureId(handler.failure_name)
+                    old = effects[index]
+                    effects[index] = FailureContract(old.unconditional - {fid},
+                        frozenset(c for c in old.conditional if c.failure_id != fid))
+        if diagnostics is not None:
+            for index in incoming:
+                if index < path_start:
+                    continue
+                old = effects[index]
+                effects[index] = FailureContract(old.potential_failures() - handled)
+        scope[st.target] = Binding(binding.ty, binding.mutable, frozenset(possible_failures))
+        latest[st.target] = possible_writes
+        if possible_writes != incoming:
+            sources.pop(st.target, None)
+
+    latest = {name: set() for name in env}
+    sources = {}
     for st in statements:
-        if not isinstance(st, ResolveStmt):
-            statement(st)
-            if isinstance(st, (ReturnStmt, HandlerReturnStmt)) and not check:
-                break
-            continue
-        resolve_failure_ids(st, env)
-        incoming_env, incoming_latest = env.copy(), latest.copy()
-        incoming_sources = sources.copy()
-        branches = []
-        for handler in st.handlers:
-            sources.clear()
-            sources.update(incoming_sources)
-            env.clear()
-            env.update(incoming_env)
-            latest.clear()
-            latest.update(incoming_latest)
-            for child in handler.body.stmts:
-                statement(child)
-                if check and isinstance(child, ExprStmt):
-                    typ = syms.expression_types[id(child.expr)]
-                    if not same_type(typ, TypeRef("Unit")):
-                        raise TypecheckError(f"only Unit expression are allowed as statements, got '{typ}'")
-            # No target write is not recovery, even when the incoming path
-            # could have succeeded. Require a new, failure-free final write.
-            if (not preserve_occurrences and latest[st.target] != incoming_latest[st.target]
-                    and not env[st.target].latest_write_failures):
-                fid = FailureId(handler.failure_name)
-                # A merged latest write may be an older event on another path.
-                # Keep such histories conservatively until all paths prove it.
-                if len(incoming_latest[st.target]) == 1:
-                    for index in incoming_latest[st.target]:
-                        if independent[index]:
-                            continue
-                        old = effects[index]
-                        effects[index] = FailureContract(
-                            old.unconditional - {fid},
-                            frozenset(c for c in old.conditional if c.failure_id != fid))
-            branches.append((env.copy(), latest.copy()))
-        env.clear()
-        latest.clear()
-        merge_latest_writes(env, latest, incoming_env, incoming_latest, branches)
-        sources.clear()
-        sources.update({name: source for name, source in incoming_sources.items()
-                        if latest[name] == incoming_latest[name]})
+        statement(st, env, latest, sources, frozenset(), 0)
+        if isinstance(st, (ReturnStmt, HandlerReturnStmt)) and not check:
+            break
+    if diagnostics is not None:
+        # One warning per source statement, including common declarations
+        # checked on several alternative handler paths.
+        warnings = {}
+        for origin, contract in zip(origins, effects):
+            warnings[origin] = warnings.get(origin, EMPTY_FAILURES) | contract.potential_failures()
+        for failures in warnings.values():
+            if failures:
+                names = ", ".join(sorted(fid.value for fid in failures))
+                diagnostics.warn("UNHANDLED_FAILURES", f"unhandled failures: {names}")
     return union_contracts(*effects)
 
 

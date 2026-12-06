@@ -771,9 +771,11 @@ print<Float>(x)
 
 この例は警告なしで `0.0` を出力します。initializer が値を生成できないと、x は型・可変性・原因 event ID を持つ `UninitializedBinding` になります。`resolve x` はその原因 `FailureEvent` の FailureId に一致する handler を実行し、handler 内で x への write が成功した場合だけ元 event を resolved にします。
 
-resolve の静的資格は対象 binding に対する最新の write（initializer または assignment）から宣言・推論した failure 集合で検査します。通常の再代入はこの集合を置き換え、他 binding への write や式文は変更しません。handler は条件付き実行なので、後続 resolve では未実行経路と各 handler の最後の write の集合を合算します。同一 resolve 内の重複 FailureId、集合外の既知 FailureId、未知名、Never、failureset 名は拒否します。対象は resolve より前に宣言された var に限り、let、未宣言 binding、最新 write が failure を持たない var は拒否します。
+resolve の静的資格は対象 binding に対する最新の write（initializer または assignment）から宣言・推論した failure 集合で検査します。通常の再代入はこの集合を置き換え、他 binding への write や式文は変更しません。handler は条件付き実行なので、後続 resolve では未実行経路と各 handler の最後の write の集合を合算します。同一 resolve 内の重複 FailureId、未知名、Never、failureset 名は拒否します。最新 write の failure 集合が空でなければ、集合外の FailureId も拒否します。対象は宣言済みの var に限ります。最新 write の failure 集合が空の場合は、既知の個別 FailureId を指定できます。宣言と各ハンドラの型は検査しますが、この経路は実行されず、failure 契約や未処理警告にも加算されません。
 
-- resolve はトップレベルと関数内の statement です。handler body は既存の statement block を使い、宣言・var 再代入・Unit の式文を書けます。handler 内の return と resolve は許可しません。新しい block scope は作らず、実行された handler の宣言は実行中の binding 環境に追加されます。handler が選択されなければ宣言も実行されず、その binding は作られません。handler 宣言の実行有無を追跡する静的な初期化解析は導入していません。
+- `resolve x` は、変数 x の最新の失敗に対応するハンドラを一つだけ実行します。ブロックの先頭に共通の `let`・`var` 宣言を書けます。共通変数はすべてのハンドラから参照でき、各ハンドラ自身の宣言は兄弟ハンドラには見えません。いずれも resolve 文の外には出ません。同名の再宣言は禁止です。
+- ハンドラは外部変数を参照でき、外部変数への直接代入は回復対象の x に限ります。共通またはハンドラ固有の var は再代入でき、let は再代入できません。ハンドラ内の resolve 文でローカル var の failure を明示的に回復できます。ネストしても外側の書き込み制限が適用されます。文のハンドラ内の return は禁止です。
+- x に未解決の直接原因があり、その種類に対応するハンドラがある場合だけ、共通宣言を記述順に初期化してから選択済みのハンドラを実行します。初期化時の failure は独立したイベントとして記録され、`caused_by` は x の元イベントを指します。ハンドラの再選択は行いません。失敗した変数の読み出しには通常の未初期化規則が適用されます。
 - latest write が success なら no-op です。過去の正常値が残っていても latest write が failed なら handler を実行できます。他の unresolved event を検索しません。原因 FailureId に一致する handler がない場合も何もしません。
 - handler が `print<Int>(1)` などを正常に終えても、target への write が成功しなければ元 event は unresolved のままです。過去の正常値は保持され、その値を読む処理も継続できます。成功値が一度もなければ UninitializedBinding のままで、後続 read は fatal です。
 - handler の target への代入が新しい宣言済み failure で失敗し、回復できなければ元 event と新 event は両方 unresolved です。既存値は保持し、新しい失敗代入が latest write になります。新 event の `caused_by` は元 event ID になります。元 event を handler の実行だけで resolved にはしません。
@@ -851,7 +853,7 @@ incomplete statementには実際のユーザー関数call IDが記録されま�
 
 `resolve <binding>` は top-level var と、同じ関数内で宣言済みの local var に使えます。
 let・parameter・未宣言 binding は対象にできず、関数から global binding を操作することもできません。
-handler 内の return と nested resolve は引き続き未対応です。
+文の handler 内の return は禁止です。ローカル var の明示的な回復には nested resolve 文を使用できます。
 
 ```ginger
 sig safeAddOne(Int) -> Int {
@@ -953,13 +955,13 @@ print<Int>(x)
 | 型引数・ジェネリクス | TypeRef の再帰照合・置換に対応。一般的な variance、failure 型変数、overload、alpha-equivalence は未対応 |
 | guarantee の契約 | 明示した require を generic 本体の能力証明に使用。型・guarantee・method による既存 impl dispatch を維持し、継承・associated types・overload は未対応 |
 | failure の契約 | 型変数のTypeGroup条件と、条件の一致による上限検証に対応。ジェネリックfailuresetに対応し、一般的な条件論理は未対応。builtin 実装の自動推論はなく、print / IO の契約は未確定。未処理は警告 |
-| resolve | トップレベル／関数 local の var に対応。let・parameter・handler 内 resolve、failureset handler、全種 failure を処理する handler、failure 値の取得構文は未対応 |
+| resolve | トップレベル／関数 local の var に対応。let・parameter、failureset handler、全種 failure を処理する handler、failure 値の取得構文は未対応 |
 | handled | 廃止済み。sig / func / builtin sig で指定するとエラー |
 | Thunk | 明示的な潜在failure上限契約を保持し、forceで復元する。本体上限契約を検証 |
 | Catalog とソース | 役割の強制や複数ファイルの読み込みはない |
 | 名前付き引数 | genericなユーザー定義関数で対応。値は記述順に評価し、funcの仮引数名へ束縛 |
 | スコープ | 関数外変数への参照は通常の型検査で拒否。評価器には外側環境を参照する処理が残る |
-| 関数内ローカル変数 | 型注釈付き let / var と var 再代入に対応。local resolve に対応。型注釈省略・nested block scope は未対応 |
+| 関数内ローカル変数 | 型注釈付き let / var と var 再代入に対応。local resolve に対応。型注釈省略は未対応 |
 | CLI | main がサンプル固定。入力パス指定の CLI は未実装 |
 | String・制御構文など | 文字列リテラル、条件分岐、ループ、ユーザー定義データ構造は未実装。String の実行時処理や builtin は一部存在する |
 

@@ -113,13 +113,16 @@ class FloatUnderflowTests(unittest.TestCase):
         for source in [
             'sig f() -> Float { failure { FloatOverflow } }\nfunc f() { return mul<Float>(1.0,2.0) }',
             'sigtype CheckedFloat() -> Float { failure { FloatOverflow } }\nvar t: Thunk<CheckedFloat> = thunk(mul<Float>(1.0,2.0))',
-            'var x: Float = neg<Float>(1.0)\nresolve x { FloatUnderflow { x = 0.0 } }',
             'sig f<T>(T,T) -> T { require T guarantees Multipliable '
             'failure { IntegerOverflow when T in BoundedArithmetic } '
             'failure { FloatOverflow when T in FiniteArithmetic } }\n'
             'func f(a: T,b: T) { return mul<T>(a,b) }']:
             with self.subTest(source=source), self.assertRaisesRegex(TypecheckError, 'FloatUnderflow|contract|cannot resolve'):
                 checked(source)
+
+        result, _, _ = self.execute('var x: Float = neg<Float>(1.0)\nresolve x { FloatUnderflow { x = 0.0 } }')
+        self.assertEqual(result.environment['x'].value, -1.0)
+        self.assertEqual(result.failure_history, ())
 
     def test_direct_builtin_alias_runtime_contract(self):
         for declared in ['', 'failure { FloatUnderflow }']:
