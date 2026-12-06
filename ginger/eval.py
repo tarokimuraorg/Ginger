@@ -184,9 +184,21 @@ def eval_resolve_statement(stmt: ResolveStmt, env, syms):
                         if h.failure_name == event.failure_id.value), None)
         if handler is None:
             continue
-        context.run_handler(event_id, lambda: eval_block(handler.body, env, syms))
+        local = env.copy()
+
+        def recover():
+            for index, decl in enumerate(stmt.declarations):
+                record_incomplete(decl, index, eval_binding_statement(decl, local, syms))
+            eval_block(handler.body, local, syms)
+
+        with context.handler_binding_scope(stmt.target):
+            try:
+                context.run_handler(event_id, recover)
+            finally:
+                env[stmt.target] = local[stmt.target]
         if context.binding_write(stmt.target).successful_writes > write.successful_writes:
             context.resolve(event_id)
+        return
 
 
 def record_incomplete(stmt, index, result):

@@ -110,8 +110,10 @@ class LocalResolveTests(unittest.TestCase):
     def test_thunk_creation_and_force_result(self):
         declaration = 'sigtype CheckedInt() -> Int { failure { IntegerOverflow } }\n'
         prefix = 'var t: Thunk<CheckedInt> = thunk(x + 1)\n'
-        with self.assertRaisesRegex(TypecheckError, 'latest write'):
-            checked(declaration + self.program(prefix + 'resolve t { IntegerOverflow { print<Int>(1) } }\nreturn 1'))
+        result, stdout = self.public_result(declaration + self.program(prefix +
+            'resolve t { IntegerOverflow { print<Int>(1) } }\nreturn 1') + 'print<Int>(f(1))')
+        self.assertEqual(stdout, '1\n')
+        self.assertFalse(result.failure_history)
         result, stdout = self.public_result(declaration + self.program(prefix + 'var y: Int = force(t)\n'
             'resolve y { IntegerOverflow { y = 888 } }\nreturn y') + 'print<Int>(f(9007199254740991))')
         self.assertEqual(stdout, '888\n')
@@ -169,10 +171,12 @@ class LocalResolveTests(unittest.TestCase):
         with self.assertRaisesRegex(TypecheckError, 'DivideByZero'):
             checked(self.program(body))
 
-    def test_pure_latest_write_rejects_handler(self):
-        with self.assertRaisesRegex(TypecheckError, 'latest write'):
-            checked(self.program('var y: Int = x + 1\ny = 123\n'
-                'resolve y { IntegerOverflow { y = 888 } }\nreturn y', 'IntegerOverflow'))
+    def test_pure_latest_write_skips_handler(self):
+        result, stdout = self.public_result(self.program('var y: Int = x + 1\ny = 123\n'
+            'resolve y { IntegerOverflow { y = 888 } }\nreturn y', 'IntegerOverflow') +
+            'print<Int>(f(9007199254740991))')
+        self.assertEqual(stdout, '123\n')
+        self.assertEqual(len(result.unresolved_events), 1)
 
     def test_initializer_without_recovery_keeps_event(self):
         result, stdout = self.public_result(self.program('var y: Int = x + 1\n'

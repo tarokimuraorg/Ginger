@@ -535,11 +535,16 @@ class Parser:
     def parse_resolve(self) -> ResolveStmt:
         self.eat("KW", "resolve")
         target = self.eat("IDENT").text
-        return ResolveStmt(target=target, handlers=self.parse_resolve_handlers(False))
-
-    def parse_resolve_handlers(self, expression: bool):
         self.skip_newlines()
         self.eat("SYM", "{")
+        self.skip_newlines()
+        declarations = []
+        while self.match("KW", "let") or self.match("KW", "var"):
+            declarations.append(self.parse_let_var_decl(mutable=self.match("KW", "var")))
+            self.skip_newlines()
+        return ResolveStmt(target, self.parse_resolve_handlers(False), declarations)
+
+    def parse_resolve_handlers(self, expression: bool):
         handlers: List[ResolveHandler] = []
         self.skip_newlines()
         while not self.match("SYM", "}"):
@@ -564,8 +569,6 @@ class Parser:
                 break
 
             if self.match("KW", "resolve"):
-                if not allow_return:
-                    raise SyntaxError("resolve is not allowed in resolve handler")
                 stmts.append(self.parse_resolve())
                 continue
 
@@ -638,6 +641,8 @@ class Parser:
         if self.match("KW", "resolve"):
             self.eat("KW", "resolve")
             expr = self.parse_expr()
+            self.skip_newlines()
+            self.eat("SYM", "{")
             return ResolveExpr(expr, self.parse_resolve_handlers(True))
 
         # Prefix minus binds to one operand, tighter than every infix operator.

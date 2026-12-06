@@ -73,6 +73,7 @@ class ResolveHandler:
 class ResolveStmt:
     target: str
     handlers: List[ResolveHandler]
+    declarations: List[VarDecl] = field(default_factory=list)
 
 @dataclass(frozen=True)
 class ExprStmt:

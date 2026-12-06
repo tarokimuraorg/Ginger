@@ -82,14 +82,19 @@ class RuntimeContext:
         self._handling_event: ContextVar[int | None] = ContextVar("ginger_handling_event", default=None)
 
     @contextmanager
-    def handler_binding_scope(self):
+    def handler_binding_scope(self, target=None):
         """Isolate handler-local writes while retaining enclosing reads and callee history."""
         call_id = self.current_call_id
         previous = self._handler_writes.get(call_id)
-        self._handler_writes[call_id] = ChainMap({}, self._binding_writes if previous is None else previous)
+        parent = self._binding_writes if previous is None else previous
+        writes = ChainMap({}, parent)
+        self._handler_writes[call_id] = writes
         try:
             yield
         finally:
+            key = (call_id, target)
+            if key in writes.maps[0]:
+                parent[key] = writes[key]
             if previous is None:
                 del self._handler_writes[call_id]
             else:

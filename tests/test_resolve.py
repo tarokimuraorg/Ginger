@@ -226,7 +226,6 @@ class ResolveTests(unittest.TestCase):
             'resolve x { IntegerOverflow { x = 0 } }',
             'let x: Int = add<Int>(9007199254740991,1)\n'
             'resolve x { IntegerOverflow { print<Int>(0) } }',
-            'var x: Int = 1\nresolve x { IntegerOverflow { x = 0 } }',
             'resolve x { IntegerOverflow { x = 0 } }\n' + OVERFLOW,
         ]
         for source in sources:
@@ -533,8 +532,9 @@ class LatestWriteTests(unittest.TestCase):
         # Inspect the root frame's retained write record after execution.
         self.assertEqual(context._binding_writes[1, 'x'].cause_event_ids, ())
         self.assertEqual(context.failure_history[0].status, FailureStatus.UNRESOLVED)
-        with self.assertRaisesRegex(TypecheckError, 'latest write'):
-            checked(source + 'resolve x { FloatOverflow { x = 1 } }')
+        result, _ = self.public_result(source + 'resolve x { FloatOverflow { x = 1 } }')
+        self.assertEqual(result.environment['x'].value, 20.0)
+        self.assertEqual(len(result.unresolved_events), 1)
 
     def test_latest_assignment_eligibility_replaces_initializer(self):
         with self.assertRaisesRegex(TypecheckError, 'latest write'):
@@ -600,8 +600,9 @@ class LatestWriteTests(unittest.TestCase):
                   'print<Int>(force(t))\n')
         result, _ = self.public_result(source)
         self.assertEqual(len(result.unresolved_events), 1)
-        with self.assertRaisesRegex(TypecheckError, 'latest write'):
-            checked(source + 'resolve t { IntegerOverflow { print<Int>(999) } }')
+        result, stdout = self.public_result(source + 'resolve t { IntegerOverflow { print<Int>(999) } }')
+        self.assertEqual(stdout, '')
+        self.assertEqual(len(result.unresolved_events), 1)
 
     def test_force_assignment_can_recover(self):
         result, stdout = self.public_result(
