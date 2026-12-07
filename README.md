@@ -30,7 +30,14 @@ var message: String = "Hello, Ginger!"
 print<String>(message) // Hello, Ginger! と表示
 ```
 
-`eq<String>("が", "が")` は false です。String は Equatable を実装し、Unicode スカラー値の列を正規化や大文字・小文字の変換なしで比較します。String に Ord はありません。文字列連結は未実装です。
+`eq<String>("が", "が")` は false です。String は Equatable を実装し、Unicode スカラー値の列を正規化や大文字・小文字の変換なしで比較します。String に Ord はありません。
+
+```ginger
+var message: String = "Hello" + " World"
+print<String>(message) // Hello World
+```
+
+`String + String` は `add<String>` と同じ処理です。元の値とスカラー値の順序を保ち、暗黙の切り詰めや正規化は行いません。各連結の結果が 65,535 Unicode スカラー値を超えると、値を生成せず `StringOverflow` が発生します。短いリテラル同士でも静的な failure 契約には常に `StringOverflow` が含まれ、既存の `resolve` で回復できます。
 
 ## 型パラメータの構文
 
@@ -244,7 +251,7 @@ resolve x {
 print<Float>(x) // 0.0（静的には未処理 FloatOverflow の警告が残る）
 ```
 
-**generic 演算の failure 契約:** add / sub / mul は `failure { IntegerOverflow when T in BoundedArithmetic }` と `failure { FloatOverflow when T in FiniteArithmetic }` を公開し、mul だけが `failure { FloatUnderflow when T in FiniteArithmetic }` を追加します。T = Int なら `{IntegerOverflow}`、T = Float の add / sub は `{FloatOverflow}`、mul は `{FloatOverflow, FloatUnderflow}` です。div は `{DivideByZero, FloatOverflow, FloatUnderflow}` を公開します。引数式の failure は別途合算します。FiniteArithmetic / BoundedArithmetic は TypeGroup であり、演算能力とは独立し、標準登録は Float / Int のみです。Int64 算術は未対応です。
+**generic 演算の failure 契約:** add / sub / mul は `failure { IntegerOverflow when T in BoundedArithmetic }` と `failure { FloatOverflow when T in FiniteArithmetic }` を公開し、mul だけが `failure { FloatUnderflow when T in FiniteArithmetic }` を追加します。T = Int なら `{IntegerOverflow}`、T = Float の add / sub は `{FloatOverflow}`、mul は `{FloatOverflow, FloatUnderflow}` です。add はさらに `StringOverflow when T in BoundedString` を宣言し、標準の BoundedString には String が所属します。div は `{DivideByZero, FloatOverflow, FloatUnderflow}` を公開します。引数式の failure は別途合算します。FiniteArithmetic / BoundedArithmetic は TypeGroup であり、演算能力とは独立し、標準登録は Float / Int のみです。Int64 算術は未対応です。
 
 `ginger/builtin.py` の `INT_ARITHMETIC_FAILURES`・`FLOAT_ARITHMETIC_FAILURES` と `builtin_failure_contract` は、`core.int.add/sub/mul` と `core.float.add/sub/mul/div` が実際に送出する failure の runtime 検証に引き続き使用します。caller-visible な条件付き宣言と Python 実装の契約は別に保持します。条件付き宣言に表現されていない実装由来 failure は、選択された具体実装から静的 effect に合算し、generic 本体では同じ guarantee / method に登録された実装だけを保守的に合算します。式全体の effect には引数評価の failure も含むため、Float binding の initializer でも、その引数が IntegerOverflow を起こす式なら resolve の対象に指定できます。
 
@@ -696,6 +703,7 @@ requirement の対象は sig に明示した型パラメータです。`sig make
 sig addTwo<T>(T, T) -> T {
     require T guarantees Addable
     failure {
+        StringOverflow when T in BoundedString,
         IntegerOverflow when T in BoundedArithmetic,
         FloatOverflow when T in FiniteArithmetic
     }
@@ -713,7 +721,7 @@ print<Float>(addTwo<Float>(1.0, 2.0))
 
 `ginger/catalog/` の `math`・`cast`・`ordering`・`io`・`lazy` は `core/prelude.py` から自動で読み込みます。JSON の宣言は AST に変換され、ソースの宣言とともにシンボルを構築します。
 
-catalog の `failures` は従来の文字列と条件付き object を混在できます。object は以下の形式だけを許可します。標準所属は `"typegroups": [{"name": "FiniteArithmetic", "members": ["Float"]}, {"name": "BoundedArithmetic", "members": ["Int"]}]` と記述します。
+catalog の `failures` は従来の文字列と条件付き object を混在できます。object は以下の形式だけを許可します。標準所属は `"typegroups": [{"name": "FiniteArithmetic", "members": ["Float"]}, {"name": "BoundedArithmetic", "members": ["Int"]}, {"name": "BoundedString", "members": ["String"]}]` と記述します。
 
 ```json
 {
@@ -761,6 +769,7 @@ sig 本体に `failure { DivideByZero, FloatOverflow, FloatUnderflow }` のよ�
 sig relay<U>(U, U) -> U {
     require U guarantees Addable
     failure {
+        StringOverflow when U in BoundedString,
         IntegerOverflow when U in BoundedArithmetic,
         FloatOverflow when U in FiniteArithmetic
     }
@@ -1078,6 +1087,7 @@ guarantee・typegroup・関数とは同名を許容します。具体型名と�
 
 ```ginger
 failureset AddFailures(T) {
+    StringOverflow when T in BoundedString,
     IntegerOverflow when T in BoundedArithmetic,
     FloatOverflow when T in FiniteArithmetic,
     FloatUnderflow when T in FiniteArithmetic,

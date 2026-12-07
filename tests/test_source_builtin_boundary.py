@@ -80,7 +80,7 @@ class SourceBuiltinBoundaryTests(unittest.TestCase):
     def test_standard_catalog_and_generic_dispatch_through_public_source(self):
         result = run('sig twice<T>(T) -> T { require T guarantees Addable\n'
                      'failure { IntegerOverflow when T in BoundedArithmetic }\n'
-                     'failure { FloatOverflow when T in FiniteArithmetic } }\n'
+                     'failure { StringOverflow when T in BoundedString, FloatOverflow when T in FiniteArithmetic } }\n'
                      'func twice(x: T) { return add<T>(x,x) }\n'
                      'var a: Int = add<Int>(1,2)\nvar b: Float = add<Float>(1.0,2.0)\n'
                      'var c: Int = sub<Int>(7,2)\nvar d: Int = mul<Int>(3,4)\n'

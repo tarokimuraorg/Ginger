@@ -24,6 +24,7 @@
 
 sig addTwo<T>(T, T) -> T {
     require T guarantees Addable
+    failure { StringOverflow when T in BoundedString }
     failure { IntegerOverflow when T in BoundedArithmetic }
     failure { FloatOverflow when T in FiniteArithmetic, FloatUnderflow when T in FiniteArithmetic }
 }

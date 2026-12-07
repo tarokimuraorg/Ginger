@@ -79,7 +79,7 @@ let b: Int = second(2)"""
     def test_conditional_failure_history(self):
         contract = ("(T,T) -> T {require T guarantees Addable "
                     "failure {IntegerOverflow when T in BoundedArithmetic, "
-                    "FloatOverflow when T in FiniteArithmetic}}")
+                    "StringOverflow when T in BoundedString, FloatOverflow when T in FiniteArithmetic}}")
         histories = []
         for declaration in self.generic_forms(contract):
             source = declaration + " func calculate(x:T,y:T) {return add<T>(x,y)} "
@@ -98,7 +98,7 @@ let b: Int = second(2)"""
                     "failure {IntegerOverflow when T in BoundedArithmetic}}")
         for declaration in self.generic_forms(contract):
             with self.subTest(declaration=declaration), self.assertRaisesRegex(
-                    TypecheckError, "undeclared failures: FloatOverflow when T in FiniteArithmetic"):
+                    TypecheckError, "undeclared failures: FloatOverflow when T in FiniteArithmetic, StringOverflow when T in BoundedString"):
                 run(declaration + " func calculate(x:T,y:T) {return add<T>(x,y)}")
 
     def test_guarantee_dispatch_and_arity(self):

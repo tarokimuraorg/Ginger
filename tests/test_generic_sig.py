@@ -43,7 +43,7 @@ class GenericSigTests(unittest.TestCase):
 
     def test_require_and_conditional_failure(self):
         clause = ("{require Value guarantees Addable failure {IntegerOverflow when Value in BoundedArithmetic, "
-                  "FloatOverflow when Value in FiniteArithmetic}}")
+                  "StringOverflow when Value in BoundedString, FloatOverflow when Value in FiniteArithmetic}}")
         template = "sigtype Calculation<Value>(Value,Value) -> Value " + clause
         for sig in ("sig calculate<Element>: Calculation<Element>",
                     "sig calculate<Element>(Element,Element) -> Element " + clause.replace("Value", "Element")):

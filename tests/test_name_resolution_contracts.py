@@ -132,7 +132,7 @@ class NameResolutionContractsTests(unittest.TestCase):
 
     def test_same_names_do_not_change_catalog_builtin_or_deferred_dispatch(self):
         body = ('sig relay<T>(T,T) -> T { require T guarantees Addable '
-                'failure { IntegerOverflow, FloatOverflow } }\n'
+                'failure { StringOverflow when T in BoundedString, IntegerOverflow, FloatOverflow } }\n'
                 'func relay(a: T,b: T) { return add<T>(a,b) }\n'
                 'var direct: Float = toFloat(4)\nvar concrete: Int = add<Int>(2,3)\n'
                 'var deferred: Int = relay<Int>(6,7)')

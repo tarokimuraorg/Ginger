@@ -17,6 +17,7 @@
 
 sig addBoth<T>(T,T) -> T {
     require T guarantees Addable
+    failure { StringOverflow when T in BoundedString }
     failure { 
         IntegerOverflow,
         FloatOverflow,

@@ -249,6 +249,6 @@ class CallInferenceTests(unittest.TestCase):
             checked(source.replace('choose<Int64,Float>(1i64,2.0)', 'choose<Float,Int64>(1.0,2i64)'))
 
     def test_generic_body_uses_declared_guarantee(self):
-        program, _ = checked('sig twice<T>(T) -> T { require T guarantees Addable failure { IntegerOverflow, FloatOverflow, FloatUnderflow } }\n'
+        program, _ = checked('sig twice<T>(T) -> T { require T guarantees Addable failure { StringOverflow when T in BoundedString, IntegerOverflow, FloatOverflow, FloatUnderflow } }\n'
                              'func twice(x: T) { return add<T>(x,x) }\nprint<Int>(twice<Int>(2))')
         self.assertEqual(output(program), '4\n')

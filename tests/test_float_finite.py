@@ -288,11 +288,11 @@ class FloatFiniteTests(unittest.TestCase):
         source = (
             'sig inner<U>(U,U) -> U { require U guarantees Addable '
             'failure { IntegerOverflow when U in BoundedArithmetic } '
-            'failure { FloatOverflow when U in FiniteArithmetic, FloatUnderflow when U in FiniteArithmetic } }\n'
+            'failure { StringOverflow when U in BoundedString, FloatOverflow when U in FiniteArithmetic, FloatUnderflow when U in FiniteArithmetic } }\n'
             'func inner(a: U,b: U) { return add<U>(a,b) }\n'
             'sig outer<T>(T,T) -> T { require T guarantees Addable '
             'failure { IntegerOverflow when T in BoundedArithmetic } '
-            'failure { FloatOverflow when T in FiniteArithmetic, FloatUnderflow when T in FiniteArithmetic } }\n'
+            'failure { StringOverflow when T in BoundedString, FloatOverflow when T in FiniteArithmetic, FloatUnderflow when T in FiniteArithmetic } }\n'
             'func outer(a: T,b: T) { return inner<T>(a,b) }\n'
             f'var x: Float = outer<Float>({literal(MAX)},{literal(MAX)})\n'
             'resolve x { FloatOverflow { x = 0.0 } }\nprint<Float>(x)')

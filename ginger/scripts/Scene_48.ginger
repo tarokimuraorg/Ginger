@@ -24,6 +24,7 @@
 // Run with the README pipeline.run API; main.report_result displays unresolved/fatal results.
 
 failureset AddFailures(T) {
+    StringOverflow when T in BoundedString,
     IntegerOverflow when T in BoundedArithmetic,
     FloatOverflow when T in FiniteArithmetic,
     FloatUnderflow when T in FiniteArithmetic

@@ -165,7 +165,7 @@ print<Float>(add<Float>(calculate(), resolve div(1.0,0.0) { DivideByZero { retur
 
     def test_generic_return(self):
         _, context, out = self.run_source('sig f<T>(T,T) -> T { require T guarantees Addable '
-            'failure { IntegerOverflow when T in BoundedArithmetic, FloatOverflow when T in FiniteArithmetic } }\n'
+            'failure { IntegerOverflow when T in BoundedArithmetic, StringOverflow when T in BoundedString, FloatOverflow when T in FiniteArithmetic } }\n'
             'func f(a: T,b: T) { return resolve add<T>(a,b) { IntegerOverflow { return a } FloatOverflow { return b } } }\n'
             'print<Int>(f<Int>(9007199254740991,1))')
         self.assertEqual(out, '9007199254740991\n')

@@ -9,6 +9,7 @@ class FailureId(str, Enum):
     DivideByZero = "DivideByZero"
     FloatOverflow = "FloatOverflow"
     FloatUnderflow = "FloatUnderflow"
+    StringOverflow = "StringOverflow"
     IntegerOverflow = "IntegerOverflow"
     UnexpectedErr = "UnexpectedErr"
 

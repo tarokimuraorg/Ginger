@@ -63,7 +63,7 @@ class ExplicitCallTypesTests(unittest.TestCase):
     def test_require_and_conditional_effects_use_explicit_type(self):
         decl = ("sig calc<T>(T,T) -> T {require T guarantees Addable "
                 "failure {IntegerOverflow when T in BoundedArithmetic, "
-                "FloatOverflow when T in FiniteArithmetic}} "
+                "StringOverflow when T in BoundedString, FloatOverflow when T in FiniteArithmetic}} "
                 "func calc(x:T,y:T) {return add<T>(x,y)} ")
         for typ, failure in (("Float", FailureId.FloatOverflow), ("Int", FailureId.IntegerOverflow)):
             env = typecheck_program(parse(decl + f"var v:{typ} = calc<{typ}>(1,2)"), Diagnostics())

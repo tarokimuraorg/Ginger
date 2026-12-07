@@ -1,4 +1,5 @@
 from typing import Callable, Dict, Any, Literal, Tuple
+from .string_value import STRING_MAX_LENGTH
 from .numeric import float_value_error, INT_MIN, INT_MAX
 from .core.failure_spec import FailureId, FailureSet, EMPTY_FAILURES, failures, union_failures
 from .runtime.failures import RaisedFailure
@@ -18,6 +19,13 @@ FLOAT_ARITHMETIC_FAILURES = {
 }
 
 
+MANAGED_FAILURES = {
+    **INT_ARITHMETIC_FAILURES,
+    **FLOAT_ARITHMETIC_FAILURES,
+    "core.string.add": failures(FailureId.StringOverflow),
+}
+
+
 def builtin_failure_contract(declared: FailureSet, implementation: str | None,
                              *, direct_builtin: bool) -> FailureSet:
     """Shared static/runtime contract, excluding argument evaluation.
@@ -27,8 +35,13 @@ def builtin_failure_contract(declared: FailureSet, implementation: str | None,
     """
     if direct_builtin:
         return declared
-    return union_failures(declared, INT_ARITHMETIC_FAILURES.get(implementation, EMPTY_FAILURES),
-                          FLOAT_ARITHMETIC_FAILURES.get(implementation, EMPTY_FAILURES))
+    return union_failures(declared, MANAGED_FAILURES.get(implementation, EMPTY_FAILURES))
+
+
+def string_add(left: str, right: str) -> str:
+    if len(left) + len(right) > STRING_MAX_LENGTH:
+        raise RaisedFailure(FailureId.StringOverflow)
+    return left + right
 
 
 def checked_int_result(result: int) -> int:
@@ -72,6 +85,7 @@ def _cmp_result(a, b):
 
 BUILTINS: Dict[str, BuiltinFn] = {
 
+    "core.string.add": string_add,
     "core.int.add":   lambda a, b: checked_int_result(a + b),
     "core.float.add": lambda a, b: checked_float_result(a + b),
 
