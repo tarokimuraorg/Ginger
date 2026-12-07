@@ -20,6 +20,16 @@ class ParserTokenDiagnosticTests(unittest.TestCase):
         self.assertNotIn(value, message)
         self.assertEqual(message, f"Expected IDENT but got STRING('{'a' * 80}...') at 4")
 
+    def test_escaped_unicode_diagnostic_limit(self):
+        message = self.diagnostic('var "' + '\u200d' * 1000 + '"')
+        self.assertLessEqual(len(message), 256)
+        self.assertEqual(message, "Expected IDENT but got STRING('" + r"\u200d" * 25 + "...') at 4")
+
+    def test_escaped_unicode_within_scalar_limit(self):
+        # LANGUAGE TAG uses a ten-character escape even though it is one scalar.
+        message = self.diagnostic('var "' + '\U000e0001' * 16 + '"')
+        self.assertEqual(message, "Expected IDENT but got STRING('" + r"\U000e0001" * 15 + "...') at 4")
+
     def test_control_characters(self):
         for escape in (r"\n", r"\t", r"\r"):
             with self.subTest(escape=escape):

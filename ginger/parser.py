@@ -25,14 +25,17 @@ _PRECEDENCE = {
 }
 
 _STRING_PREVIEW_LENGTH = 80
+_STRING_REPR_LENGTH = 160
 
 
 def _format_token_for_error(token: Token) -> str:
     if token.kind == "STRING":
         preview = token.text[:_STRING_PREVIEW_LENGTH]
-        if len(token.text) > _STRING_PREVIEW_LENGTH:
-            preview += "..."
-        text = repr(preview)
+        suffix = "..." if len(token.text) > len(preview) else ""
+        text = repr(preview + suffix)
+        while len(text) > _STRING_REPR_LENGTH:
+            preview = preview[:-1]
+            text = repr(preview + "...")
     else:
         text = f"'{token.text}'"
     return f"{token.kind}({text}) at {token.pos}"
