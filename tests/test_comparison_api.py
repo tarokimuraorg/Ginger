@@ -85,15 +85,20 @@ class ComparisonApiTests(unittest.TestCase):
                 generic = self.evaluate(prefix + f'var x: {ret} = relay<{typ}>({args})')
                 self.assertEqual(generic.environment['x'].value, direct.environment['x'].value)
 
-    def test_custom_cmp_only_impl(self):
-        prefix = ('type Box\nimpl Box guarantees Ord { cmp = builtin test.compare }\n'
+    def test_custom_cmp_with_explicit_parent_impl(self):
+        prefix = ('type Box\nimpl Box guarantees Equatable { eq = builtin test.equal }\n'
+                  'impl Box guarantees Ord { cmp = builtin test.compare }\n'
                   'sig make() -> Box { builtin test.make }\n')
         for name, ret in ORD_RETURNS.items():
             for generic, tag in itertools.product([False, True], ['Left', 'Flat', 'Right']):
                 relay = (f'sig relay<T>(T,T) -> {ret} {{ require T guarantees Ord }}\n'
                          f'func relay(a: T,b: T) {{ return {name}<T>(a,b) }}\n') if generic else ''
                 impl = Mock(return_value=('Ordering', tag))
-                with patch.dict(BUILTINS, {'test.make': lambda: object(), 'test.compare': impl}):
+                with patch.dict(BUILTINS, {
+                    'test.make': lambda: object(),
+                    'test.compare': impl,
+                    'test.equal': lambda a, b: a is b,
+                }):
                     result = self.evaluate(prefix + relay + f'var x: {ret} = {"relay" if generic else name}<Box>(make(),make())')
                 impl.assert_called_once()
                 self.assertEqual(result.environment['x'].value,
