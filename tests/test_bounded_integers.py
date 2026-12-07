@@ -91,7 +91,7 @@ class BoundedIntegerTests(unittest.TestCase):
         self.assertEqual(INT_MIN, -INT_MAX)
         self.assertFalse(env['e'].value)
         self.assertTrue(env['l'].value)
-        self.assertEqual(build_symbols(program).type_guarantees['Int64'], {'Negatable', 'Printable', 'Ord'})
+        self.assertEqual(build_symbols(program).type_guarantees['Int64'], {'Negatable', 'Printable', 'Ord', 'Equatable'})
         for expr in ['add<Int64>(1i64,2i64)', 'sub<Int64>(1i64,2i64)', 'mul<Int64>(1i64,2i64)', 'div(1i64,2i64)']:
             with self.subTest(expr=expr), self.assertRaises(TypecheckError):
                 checked(f'var x: Int64 = {expr}')

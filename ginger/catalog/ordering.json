@@ -1,6 +1,19 @@
 {
   "guarantees": [
     {
+      "name": "Equatable",
+      "methods": [
+        {
+          "name": "eq",
+          "params": [
+            { "name": "self", "type": { "ref": "Self" } },
+            { "name": "other", "type": { "ref": "Self" } }
+          ],
+          "ret": { "ref": "Bool" }
+        }
+      ]
+    },
+    {
       "name": "Ord",
       "methods": [
         {
@@ -15,6 +28,34 @@
     }
   ],
   "impls": [
+    {
+      "type": { "ref": "Int" },
+      "guarantee": "Equatable",
+      "methods": [
+        { "name": "eq", "builtin": "core.int.eq" }
+      ]
+    },
+    {
+      "type": { "ref": "Int64" },
+      "guarantee": "Equatable",
+      "methods": [
+        { "name": "eq", "builtin": "core.int.eq" }
+      ]
+    },
+    {
+      "type": { "ref": "Float" },
+      "guarantee": "Equatable",
+      "methods": [
+        { "name": "eq", "builtin": "core.float.eq" }
+      ]
+    },
+    {
+      "type": { "ref": "String" },
+      "guarantee": "Equatable",
+      "methods": [
+        { "name": "eq", "builtin": "core.string.eq" }
+      ]
+    },
     {
       "type": {
         "ref": "Int64"
@@ -60,7 +101,7 @@
       "params": [{ "ref": "T" }, { "ref": "T" }],
       "ret": { "ref": "Bool" },
       "requires": [
-        { "kind": "guarantees", "type_var": "T", "guarantee": "Ord" }
+        { "kind": "guarantees", "type_var": "T", "guarantee": "Equatable" }
       ],
       "failures": [],
       "builtin": null

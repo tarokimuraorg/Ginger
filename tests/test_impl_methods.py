@@ -50,10 +50,10 @@ class ImplMethodTests(unittest.TestCase):
         declarations = [item for item in prelude_items() if isinstance(item, ImplDecl)]
         symbols = build_symbols(Program([]))
         pairs = [(type_identity_key(item.typ), item.guarantee) for item in declarations]
-        self.assertEqual(len(declarations), 19)
-        self.assertEqual(len(set(pairs)), 19)
-        self.assertEqual(len(symbols.impls), 19)
-        self.assertEqual(sum(len(item.methods) for item in declarations), 19)
+        self.assertEqual(len(declarations), 23)
+        self.assertEqual(len(set(pairs)), 23)
+        self.assertEqual(len(symbols.impls), 23)
+        self.assertEqual(sum(len(item.methods) for item in declarations), 23)
         for item, (typ, guarantee) in zip(declarations, pairs):
             with self.subTest(typ=typ, guarantee=guarantee):
                 names = [method.name for method in item.methods]

@@ -104,7 +104,7 @@ class GuaranteeMethodUniquenessTests(unittest.TestCase):
 
     def test_standard_catalog_guarantees(self):
         declarations = [item for item in prelude_items() if isinstance(item, GuaranteeDecl)]
-        self.assertEqual(len(declarations), 6)
+        self.assertEqual(len(declarations), 7)
         symbols = build_symbols(Program([]))
         self.assertEqual(set(symbols.guarantees), {item.name for item in declarations})
         for declaration in declarations:

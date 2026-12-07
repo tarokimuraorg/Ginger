@@ -30,7 +30,7 @@ var message: String = "Hello, Ginger!"
 print<String>(message) // Hello, Ginger! と表示
 ```
 
-`eq<String>` と文字列連結は未実装です。
+`eq<String>("が", "が")` は false です。String は Equatable を実装し、Unicode スカラー値の列を正規化や大文字・小文字の変換なしで比較します。String に Ord はありません。文字列連結は未実装です。
 
 ## 型パラメータの構文
 
@@ -216,7 +216,7 @@ Int は、すべての有効な値を binary64 Float へ整数精度を失わず
 
 3型は別の型です。sig / func の構造照合は厳密なままで、`Thunk<DeferredInt> → Thunk<DeferredInt64>` などの generic variance は導入しません。実引数には指定した仮引数型への安全な widening を適用します。`toFloat` は引き続き `Int → Float` 専用です。
 
-Int64 に提供する capability は `Negatable`・`Printable`・`Ord`（neg、print、cmp / balance / slope / eq / lt / gt）のみです。add / sub / mul / div は未対応です。
+Int64 に提供する capability は `Negatable`・`Printable`・`Equatable`・`Ord`（neg、print、eq、cmp / balance / slope / lt / gt）のみです。add / sub / mul / div は未対応です。
 
 標準 Int の **add / sub / mul は結果を範囲検査**し、Int 範囲外なら `RaisedFailure(FailureId.IntegerOverflow)` を送出します。範囲外の結果を変数や関数の戻り値へ渡しません。Int64 への自動昇格・wraparound・clamp・saturation は行いません。戻り値型は常に Int です。neg は対称範囲内に収まるため IntegerOverflow を持ちません。
 
@@ -345,7 +345,9 @@ print<Int>(negative)
 `balance<Int>(2,1)` の `Left` は左が重いこと、`slope<Int>(2,1)` の `Falling` は左から右へ値が減ることを示します。
 同じ大小関係を異なる意味で表した結果です。`cmp` は既存 semantics を保ち、低レベルで中立的な comparison primitive として引き続き利用できます。
 
-`balance` / `slope` / `gt` は既存 `Ord.cmp` impl を共有し、追加 capability や method を要求しません。
+`eq<T>` は `Equatable.eq(Self, Self) -> Bool` を直接呼びます。Int、Int64、有限 Float の等値比較結果は従来どおりです。独自型は等値比較と順序比較の保証を個別に実装できます。
+
+`balance` / `slope` / `gt` / `lt` は既存 `Ord.cmp` impl を共有し、追加 capability や method を要求しません。
 Int / Int64 / 非正規化数を含む有限 Float、および custom `Ord.cmp` impl と generic dispatch に対応します。
 既存の Int → Int64 / Float widening を維持し、Int64 ↔ Float 変換は追加しません。
 比較に subtraction は使わず、標準比較は `failure { Never }` です。±0.0 は等値で、NaN / ±Infinity は引き続き拒否されます。
@@ -587,7 +589,7 @@ print<Int>(Shared)
 
 1. 同名のユーザー `func` があればその本体を呼び出します。同名 Guarantee メソッドや catalog の直接 builtin より優先しますが、sig の requirement は引き続き必要です。
 2. func がなければ、sig に直接指定された内部 builtin を使います。builtin の指定は catalog / 内部宣言用であり、公開ソースには書けません。
-3. どちらもなければ、Guarantee requirement がちょうど1個ある sig で、その能力のメソッドへ dispatch します。通常は sig と同名のメソッドで、Self を射影した型契約も検証します。具体型では `(型 identity, Guarantee, メソッド)` の impl を選びます。既存の Ord 派生 API（balance / slope / gt / eq / lt）は cmp の impl と結果の projection を使います。
+3. どちらもなければ、Guarantee requirement がちょうど1個ある sig で、その能力のメソッドへ dispatch します。通常は sig と同名のメソッドで、Self を射影した型契約も検証します。具体型では `(型 identity, Guarantee, メソッド)` の impl を選びます。既存の Ord 派生 API（balance / slope / gt / lt）は cmp の impl と結果の projection を使います。
 4. generic 本体で型変数のままなら、明示された能力証明を確認して Guarantee / メソッドの選択を保持し、runtime の型 binding で impl を確定します。これは通常関数のオーバーロード探索ではありません。
 
 実装を選べない呼び出しは拒否します。Guarantee のメソッド宣言だけでは通常の呼び出し用 sig は作られません。別 Guarantee に同名メソッドがあっても名前だけで横断検索しません。詳細は「guarantee と標準 catalog」を参照してください。`thunk` / `force` はこの通常 dispatch の例外です。
@@ -669,7 +671,7 @@ registerのTypeGroup専用化と空guarantee禁止にあたり、次の用途を
 | 宣言・参照箇所 | 分類と移行結果 |
 | --- | --- |
 | `catalog/math.json`: Addable / Subtractable / Multipliable / Negatable | 操作能力。各々 add / sub / mul / neg メソッドを持ち、既存implとsigのguarantees要件でdispatchする。register依存なし、変更なし。 |
-| `catalog/ordering.json`: Ord、`catalog/io.json`: Printable | 操作能力。cmp / print メソッドと既存impl・sig要件を維持。標準catalog全体に空guarantee・registerによる能力登録なし。 |
+| `catalog/ordering.json`: Equatable、Ord、`catalog/io.json`: Printable | 操作能力。eq / cmp / print メソッドと既存impl・sig要件を維持。標準catalog全体に空guarantee・registerによる能力登録なし。 |
 | README、`test_register_blocks.py`・`test_enumeration_blocks.py`: Mark | 型分類。TypeGroup宣言、register、`require T in Mark`へ移行。Int / Float / Int64等の所属と重複検査を維持。 |
 | `test_parameterized_type_identity.py`・`test_concrete_identity_positions.py`: Marker | 型分類。TypeGroupへ移行。Box・Pair・Thunkの完全な型identity、所属の分離、Thunk は契約名を含めて照合。 |
 | `test_requirement_typevars.py`・`test_requirement_references.py`: registerを伴うG | 型分類。IntまたはFloatの集合とrequireをTypeGroupへ移行。操作・builtin dispatchとの結び付きなし。 |
