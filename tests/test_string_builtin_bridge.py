@@ -58,7 +58,7 @@ class StringBuiltinBridgeTests(unittest.TestCase):
                 self.assertEqual((violation.expected_type, violation.implementation,
                                   violation.boundary_kind, violation.reason),
                                  (TypeRef('String'), implementation, 'argument', 'wrong_python_type'))
-                self.assertEqual(result.call_frames[violation.violating_call_id].function_name, 'raw')
+                self.assertEqual(result.call_frames[violation.violating_call_id].function_name, '<program>')
                 self.assertNotIn('after', result.environment)
                 self.assertIsNone(result.contract_violation)
                 self.assertEqual(result.failure_history, ())

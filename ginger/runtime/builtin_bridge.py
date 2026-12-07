@@ -13,6 +13,13 @@ from .results import EvalResult, NoValue, Value
 from .value_contract import ValueContractViolation, validate_builtin_return, validate_runtime_value
 
 
+_OPERAND_TYPES = {
+    **{f"core.float.{name}": TypeRef("Float") for name in
+       ("add", "sub", "mul", "div", "neg", "print", "cmp", "eq", "lt")},
+    **{f"core.string.{name}": TypeRef("String") for name in ("add", "eq", "print")},
+}
+
+
 def invoke_builtin(implementation: str, args: list[Any], contract: FailureSet,
                    context: RuntimeContext, call_id: int, *, return_type: TypeRef,
                    parameter_types: tuple[TypeRef, ...] | None = None,
@@ -22,13 +29,17 @@ def invoke_builtin(implementation: str, args: list[Any], contract: FailureSet,
     Supplying concrete parameter_types selects the formal extension boundary.
     The evaluator has already validated every argument; omitted metadata keeps
     the low-level bridge's raw representation for internal callers. Standard
-    Float implementations also reject invalid operands at this raw boundary.
+    Float and String implementations also reject invalid operands at this raw boundary.
     """
-    if implementation in {f"core.float.{name}" for name in
-                          ("add", "sub", "mul", "div", "neg", "print", "cmp", "eq", "lt")}:
-        for operand in args:
-            validate_runtime_value(operand, TypeRef("Float"), implementation=implementation,
-                                   call_id=call_id, boundary_kind="argument")
+    operand_type = _OPERAND_TYPES.get(implementation)
+    if operand_type is not None:
+        try:
+            for operand in args:
+                validate_runtime_value(operand, operand_type, implementation=implementation,
+                                       call_id=call_id, boundary_kind="argument")
+        except ValueContractViolation as violation:
+            context.last_value_contract_violation = violation
+            raise
     if parameter_types is not None:
         args = [context._issue_thunk_handle(value, typ) if typ.name == 'Thunk' else value
                 for value, typ in zip(args, parameter_types)]
