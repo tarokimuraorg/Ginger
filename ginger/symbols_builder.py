@@ -26,6 +26,7 @@ from .ast import (
     SigTypeDecl,
     SigDecl,
     SigRefDecl,
+    RequireClause,
     RequireGuarantees,
     RequireIn,
     ConditionalFailureDecl,
@@ -48,6 +49,7 @@ class ResolvedCall:
     deferred_method: str | None = None
     comparison_projection: str | None = None
     argument_order: tuple[int, ...] = ()
+    deferred_requirements: tuple[RequireClause, ...] = ()
 
 
 @dataclass(frozen=True)

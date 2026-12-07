@@ -118,6 +118,41 @@ class GuaranteeInheritanceTests(unittest.TestCase):
         with self.assertRaisesRegex(TypecheckError, "does not guarantee Child"):
             run(declarations + generic + "var result: Int = relay<Int>(1,2)")
 
+    def test_deferred_effects_intersect_selected_type_requirements(self):
+        declarations = (
+            "guarantee Parent { combine(self: Self, other: Self) -> Self }\n"
+            "guarantee Child extends Parent {}\n"
+            "guarantee Grandchild extends Child {}\n"
+            "impl Int guarantees Parent { combine = builtin core.int.add }\n"
+            "impl Float guarantees Parent { combine = builtin core.float.add }\n"
+            "impl Int guarantees Child {}\n"
+            "impl Float guarantees Child {}\n"
+            "impl Float guarantees Grandchild {}\n"
+            "typegroup OnlyFloat { Float }\n"
+            "typegroup OnlyInt { Int }\n"
+        )
+        for callee_extra, caller in [
+            ("require T in OnlyFloat", "require U guarantees Child require U in OnlyFloat"),
+            ("", "require U guarantees Grandchild"),
+            ("", "require U guarantees Child require U in OnlyFloat"),
+            ("require T in OnlyFloat", "require U guarantees Grandchild require U in OnlyFloat"),
+        ]:
+            with self.subTest(callee_extra=callee_extra, caller=caller):
+                source = (declarations
+                          + f"sig combine<T>(T,T) -> T {{ require T guarantees Child {callee_extra} }}\n"
+                          + f"sig relay<U>(U,U) -> U {{ {caller} failure {{ FloatOverflow }} }}\n"
+                          + "func relay(a: U,b: U) { return combine<U>(a,b) }\n")
+                result = run(source + "var result: Float = relay<Float>(1.0,2.0)")
+                self.assertEqual(result.environment["result"].value, 3.0)
+                with self.assertRaisesRegex(TypecheckError, "undeclared failures: .*FloatOverflow"):
+                    run(source.replace("failure { FloatOverflow }", ""))
+        empty = (declarations + "sig combine<T>(T,T) -> T { require T guarantees Child }\n"
+                 + "sig relay<U>(U,U) -> U { require U guarantees Grandchild require U in OnlyInt }\n"
+                 + "func relay(a: U,b: U) { return combine<U>(a,b) }\n")
+        run(empty)
+        with self.assertRaisesRegex(TypecheckError, "does not guarantee Grandchild"):
+            run(empty + "var result: Int = relay<Int>(1,2)")
+
     def test_unknown_parent_rejected(self):
         with self.assertRaisesRegex(TypecheckError, "unknown parent guarantee 'Missing'"):
             compile("guarantee Child extends Missing { op(self: Self) -> Self }")
