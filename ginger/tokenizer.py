@@ -11,7 +11,7 @@ class Token:
 KEYWORDS = {
     "guarantee", "type", "typegroup", "register", "impl",
     "failureset", "func", "sig", "require","failure", "return",
-    "guarantees", "in", "when",
+    "guarantees", "in", "when", "extends",
     "builtin",
     "resolve",
     "try", "catch",  # Reserved so removed syntax cannot become identifiers.

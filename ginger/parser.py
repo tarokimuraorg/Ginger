@@ -284,6 +284,10 @@ class Parser:
 
         self.eat("KW", "guarantee")
         name = self.eat("IDENT").text
+        parent = None
+        if self.match("KW", "extends"):
+            self.eat("KW", "extends")
+            parent = self.eat("IDENT").text
         self.eat("SYM", "{")
         methods: List[FuncSig] = []
 
@@ -294,7 +298,7 @@ class Parser:
             methods.append(self.parse_method_sig())
 
         self.eat("SYM", "}")
-        return GuaranteeDecl(name=name, methods=methods)
+        return GuaranteeDecl(name=name, methods=methods, extends=parent)
 
     def parse_method_sig(self) -> FuncSig:
         # add(self: Self, other: Self) -> Self

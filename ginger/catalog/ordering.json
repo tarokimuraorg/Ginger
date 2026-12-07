@@ -15,6 +15,7 @@
     },
     {
       "name": "Ord",
+      "extends": "Equatable",
       "methods": [
         {
           "name": "cmp",

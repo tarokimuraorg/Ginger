@@ -6,7 +6,8 @@ from .type_identity import bind_type, type_identity_key
 from .string_value import STRING_MAX_LENGTH
 from .numeric import float_value_error, can_widen, INT_MIN, INT_MAX, INT64_MIN, INT64_MAX
 from .builtin import builtin_failure_contract
-from .symbols_builder import build_symbols, thunk_result, normalize_types, ResolvedCall, _same_type, signature_contract
+from .symbols_builder import (build_symbols, thunk_result, normalize_types, ResolvedCall,
+                              _same_type, signature_contract, guarantee_satisfies, guarantee_method)
 from ginger.core.failure_spec import FailureId, FailureSet, EMPTY_FAILURES, union_failures
 from ginger.core.failure_contract import (
     FailureContract, substitute_contract, union_contracts, uncovered_contract,
@@ -68,6 +69,15 @@ def symbolic_effect_expr(expr: Expr, env: Dict[str, Binding], syms) -> FailureCo
         return symbolic_effect_call(expr, env, syms)
 
 
+def satisfies_effect_requirements(typ, requirements, syms):
+    for req in requirements:
+        if isinstance(req, RequireIn) and typ not in syms.typegroups[req.group_name]:
+            return False
+        if isinstance(req, RequireGuarantees) and req.guarantee_name not in syms.type_guarantees.get(typ, ()):
+            return False
+    return True
+
+
 def symbolic_effect_call(call: CallExpr, env: Dict[str, Binding], syms) -> FailureContract:
 
     if call.callee not in syms.sigs:
@@ -109,11 +119,26 @@ def symbolic_effect_call(call: CallExpr, env: Dict[str, Binding], syms) -> Failu
         implementation_effect = builtin_failure_contract(
             EMPTY_FAILURES, resolved.implementation, direct_builtin=sig.builtin is not None)
         if resolved.deferred_guarantee is not None:
-            # Only implementations of this capability and method contribute.
+            # Inherited methods dispatch through their declaring guarantee.
+            # Collect effects from that same implementation set, not the
+            # child's name, or generic callers can silently lose failures.
+            owner = guarantee_method(
+                syms.guarantees, resolved.deferred_guarantee, resolved.deferred_method
+            )
+            if owner is None:
+                raise TypecheckError(
+                    f"unknown inherited method '{resolved.deferred_method}' "
+                    f"in guarantee '{resolved.deferred_guarantee}'"
+                )
             implementation_effect = union_failures(implementation_effect, *(
                 builtin_failure_contract(EMPTY_FAILURES, implementation, direct_builtin=False)
-                for (_, guarantee, method), implementation in syms.impls.items()
-                if guarantee == resolved.deferred_guarantee and method == resolved.deferred_method
+                for (typ, guarantee, method), implementation in syms.impls.items()
+                if guarantee == owner[0]
+                and method == resolved.deferred_method
+                # Only types satisfying the child's required capability can
+                # reach this call. Parent-only impls must not contribute effects.
+                and resolved.deferred_guarantee in syms.type_guarantees.get(typ, ())
+                and satisfies_effect_requirements(typ, resolved.deferred_requirements, syms)
             ))
         implementation_effect -= frozenset(
             c.failure_id for c in syms.sig_conditional_failures[call.callee])
@@ -672,6 +697,7 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
     # =====================
     # ③ requireチェック
     # =====================
+    symbolic_requirements = {}
     for req in sig.requires:
 
         if isinstance(req.type_var, TypeRef):
@@ -681,6 +707,9 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
         else:
             raise TypecheckError(f"cannot check requirement: type variable '{req.type_var}' "
                                  f"not determined in call to {sig.name}")
+
+        if concrete.symbolic:
+            symbolic_requirements.setdefault(concrete.name, []).append(req)
 
         if isinstance(req, RequireIn):
             allowed = syms.typegroups.get(req.group_name, set())
@@ -695,8 +724,12 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
                 )
 
         elif isinstance(req, RequireGuarantees):
-            guaranteed = (RequireGuarantees(concrete.name, req.guarantee_name) in requirements
-                          if concrete.symbolic else req.guarantee_name in
+            guaranteed = (any(
+                isinstance(proof, RequireGuarantees)
+                and proof.type_var == concrete.name
+                and guarantee_satisfies(syms.guarantees, proof.guarantee_name, req.guarantee_name)
+                for proof in requirements
+            ) if concrete.symbolic else req.guarantee_name in
                           syms.type_guarantees.get(type_identity_key(concrete), set()))
             if not guaranteed:
                 raise TypecheckError(
@@ -714,6 +747,7 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
     implementation = None
     deferred_guarantee = None
     deferred_method = None
+    deferred_requirements = ()
     comparison_projection = None
     if call.callee not in syms.funcs:
         implementation = sig.builtin
@@ -730,16 +764,23 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
                 selected_type = (resolve_typeref(requirement.type_var, tmap)
                                  if isinstance(requirement.type_var, TypeRef) else tmap[requirement.type_var])
                 if selected_type.symbolic:
-                    guarantee = syms.guarantees[requirement.guarantee_name]
-                    if any(m.name == method for m in guarantee.methods):
+                    if guarantee_method(syms.guarantees, requirement.guarantee_name, method):
                         deferred_guarantee = requirement.guarantee_name
                         deferred_method = method
+                        # Match callee subjects after substitution and caller
+                        # subjects in their own scope. Applied subjects do not
+                        # establish a bound on their individual type arguments.
+                        deferred_requirements = (*symbolic_requirements[selected_type.name],
+                                                 *(r for r in requirements if r.type_var == selected_type.name))
                 else:
-                    implementation = syms.impls.get((type_identity_key(selected_type), requirement.guarantee_name, method))
+                    owner = guarantee_method(syms.guarantees, requirement.guarantee_name, method)
+                    if owner is not None:
+                        implementation = syms.impls.get((type_identity_key(selected_type), owner[0], method))
         # Symbolic guarantee dispatch selects its implementation in the runtime
         # frame; every other non-user call needs a selected implementation now.
         if implementation is None and deferred_guarantee is None:
             raise TypecheckError(f"no implementation for function '{sig.name}'")
     syms.resolved_calls[id(call)] = ResolvedCall(
-        tmap, parameter_types, return_type, implementation, deferred_guarantee, deferred_method, comparison_projection, argument_order)
+        tmap, parameter_types, return_type, implementation, deferred_guarantee, deferred_method, comparison_projection, argument_order,
+        deferred_requirements)
     return return_type
