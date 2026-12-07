@@ -73,15 +73,15 @@ class GuaranteeInheritanceTests(unittest.TestCase):
         # A Child requirement dispatches the method from Parent. Its managed
         # failure must be visible to symbolic checking before any call runs.
         declarations = (
-            "guarantee Parent { combine(self: Self, other: Self) -> Self }\\n"
-            "guarantee Child extends Parent {}\\n"
-            "impl Int guarantees Parent { combine = builtin core.int.add }\\n"
-            "impl Int guarantees Child {}\\n"
-            "sig combine<T>(T,T) -> T { require T guarantees Child }\\n"
+            "guarantee Parent { combine(self: Self, other: Self) -> Self }\n"
+            "guarantee Child extends Parent {}\n"
+            "impl Int guarantees Parent { combine = builtin core.int.add }\n"
+            "impl Int guarantees Child {}\n"
+            "sig combine<T>(T,T) -> T { require T guarantees Child }\n"
         )
         generic = (
-            "sig relay<T>(T,T) -> T { require T guarantees Child }\\n"
-            "func relay(a: T,b: T) { return combine<T>(a,b) }\\n"
+            "sig relay<T>(T,T) -> T { require T guarantees Child }\n"
+            "func relay(a: T,b: T) { return combine<T>(a,b) }\n"
         )
         with self.assertRaisesRegex(TypecheckError, "undeclared failures: .*IntegerOverflow"):
             run(declarations + generic)
