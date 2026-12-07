@@ -352,7 +352,9 @@ print<Int>(negative)
 `balance<Int>(2,1)` の `Left` は左が重いこと、`slope<Int>(2,1)` の `Falling` は左から右へ値が減ることを示します。
 同じ大小関係を異なる意味で表した結果です。`cmp` は既存 semantics を保ち、低レベルで中立的な comparison primitive として引き続き利用できます。
 
-`eq<T>` は `Equatable.eq(Self, Self) -> Bool` を直接呼びます。Int、Int64、有限 Float の等値比較結果は従来どおりです。独自型は等値比較と順序比較の保証を個別に実装できます。
+`Ord extends Equatable` を実装する型では、`eq<T>(a,b)` は `cmp<T>(a,b)` を1回呼び、検証済みの Ordering が Flat のときだけ true を返します。
+独自の Ord 型でも親の登録は明示的に必要です。内部 Catalog で Equatable の eq に `core.ord.eq` を登録すると、同じ型の Ord.cmp から等値比較を導出します。独立した eq と Ord の併用は型エラーです。
+Equatable 制約だけを持つ generic 関数も、具象型に応じて同じ実装を選びます。導出された eq には cmp の failure 契約が適用されます。String など Equatable 単独の型は自身の eq を使います。
 
 `balance` / `slope` / `gt` / `lt` は既存 `Ord.cmp` impl を共有し、追加 capability や method を要求しません。
 Int / Int64 / 非正規化数を含む有限 Float、および custom `Ord.cmp` impl と generic dispatch に対応します。

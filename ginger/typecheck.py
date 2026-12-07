@@ -131,8 +131,9 @@ def symbolic_effect_call(call: CallExpr, env: Dict[str, Binding], syms) -> Failu
                     f"in guarantee '{resolved.deferred_guarantee}'"
                 )
             implementation_effect = union_failures(implementation_effect, *(
-                builtin_failure_contract(EMPTY_FAILURES, implementation, direct_builtin=False)
-                for (typ, guarantee, method), implementation in syms.impls.items()
+                builtin_failure_contract(EMPTY_FAILURES, syms.resolve_method(typ, guarantee, method)[0],
+                                         direct_builtin=False)
+                for typ, guarantee, method in syms.impls
                 if guarantee == owner[0]
                 and method == resolved.deferred_method
                 # Only types satisfying the child's required capability can
@@ -775,7 +776,8 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
                 else:
                     owner = guarantee_method(syms.guarantees, requirement.guarantee_name, method)
                     if owner is not None:
-                        implementation = syms.impls.get((type_identity_key(selected_type), owner[0], method))
+                        implementation, comparison_projection = syms.resolve_method(
+                            type_identity_key(selected_type), owner[0], method, comparison_projection)
         # Symbolic guarantee dispatch selects its implementation in the runtime
         # frame; every other non-user call needs a selected implementation now.
         if implementation is None and deferred_guarantee is None:

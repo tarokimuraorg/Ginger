@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from test_failure_contract import checked, output
 from ginger.ast import TypeRef
-from ginger.builtin import BUILTINS, project_comparison
+from ginger.builtin import BUILTINS, MANAGED_FAILURES, project_comparison
 from ginger.eval import eval_program
 from ginger.errors import TypecheckError
 from ginger.core.failure_spec import EMPTY_FAILURES, FailureId
@@ -86,10 +86,10 @@ class ComparisonApiTests(unittest.TestCase):
                 self.assertEqual(generic.environment['x'].value, direct.environment['x'].value)
 
     def test_custom_cmp_with_explicit_parent_impl(self):
-        prefix = ('type Box\nimpl Box guarantees Equatable { eq = builtin test.equal }\n'
+        prefix = ('type Box\nimpl Box guarantees Equatable { eq = builtin core.ord.eq }\n'
                   'impl Box guarantees Ord { cmp = builtin test.compare }\n'
                   'sig make() -> Box { builtin test.make }\n')
-        for name, ret in ORD_RETURNS.items():
+        for name, ret in RETURNS.items():
             for generic, tag in itertools.product([False, True], ['Left', 'Flat', 'Right']):
                 relay = (f'sig relay<T>(T,T) -> {ret} {{ require T guarantees Ord }}\n'
                          f'func relay(a: T,b: T) {{ return {name}<T>(a,b) }}\n') if generic else ''
@@ -97,19 +97,18 @@ class ComparisonApiTests(unittest.TestCase):
                 with patch.dict(BUILTINS, {
                     'test.make': lambda: object(),
                     'test.compare': impl,
-                    'test.equal': lambda a, b: a is b,
                 }):
                     result = self.evaluate(prefix + relay + f'var x: {ret} = {"relay" if generic else name}<Box>(make(),make())')
                 impl.assert_called_once()
                 self.assertEqual(result.environment['x'].value,
                                  {'cmp': ('Ordering', tag), 'balance': ('Ordering', tag),
                                   'slope': ('Slope', {'Left': 'Falling', 'Flat': 'Flat', 'Right': 'Rising'}[tag]),
-                                  'gt': tag == 'Left', 'lt': tag == 'Right'}[name])
+                                  'eq': tag == 'Flat', 'gt': tag == 'Left', 'lt': tag == 'Right'}[name])
                 if name != 'cmp':
                     self.assertFalse(any(f.function_name == 'cmp' for f in result.call_frames.values()))
 
     def test_invalid_canonical_result_is_validated_before_projection(self):
-        for name, ret in ORD_RETURNS.items():
+        for name, ret in RETURNS.items():
             with patch.dict(BUILTINS, {'core.int.cmp': lambda a, b: ('Slope', 'Flat')}):
                 result = self.evaluate(f'var x: {ret} = {name}<Int>(1,1)')
             self.assertEqual(result.value_contract_violation.expected_type, TypeRef('Ordering'))
@@ -135,7 +134,7 @@ class ComparisonApiTests(unittest.TestCase):
             with patch.dict(BUILTINS, {'core.float.cmp': cmp, 'core.float.eq': cmp}), patch(
                     'ginger.runtime.builtin_bridge.project_comparison', wraps=project_comparison) as projection:
                 result = self.evaluate(f'var x: Bool = {name}<Float>(div(1.0,0.0),1.0)\n'
-                                       'resolve x { DivideByZero { x = eq<Int>(1,1) } }')
+                                       'resolve x { DivideByZero { x = eq<String>("a","a") } }')
             cmp.assert_not_called()
             projection.assert_not_called()
             self.assertEqual(len(result.failure_history), 1)
@@ -148,8 +147,6 @@ class ComparisonApiTests(unittest.TestCase):
             for literal, builtin in [('1', 'core.int.cmp'), ('1i64', 'core.int.cmp'),
                                      ('1.0', 'core.float.cmp')]:
                 typ = "Int64" if "i64" in literal else "Float" if "." in literal else "Int"
-                if name == 'eq':
-                    builtin = builtin.replace('.cmp', '.eq')
                 cmp = Mock(side_effect=RaisedFailure(FailureId.IOErr))
                 with patch.dict(BUILTINS, {builtin: cmp}), patch(
                         'ginger.runtime.builtin_bridge.project_comparison', wraps=project_comparison) as projection:
@@ -162,7 +159,7 @@ class ComparisonApiTests(unittest.TestCase):
                 self.assertNotIn('x', result.environment)
 
     def test_projected_bool_return_is_validated(self):
-        for name in ('lt', 'gt'):
+        for name in ('eq', 'lt', 'gt'):
             with patch('ginger.runtime.builtin_bridge.project_comparison', return_value=1):
                 result = self.evaluate(f'var x: Bool = {name}<Int>(1,1)')
             self.assertEqual(result.value_contract_violation.expected_type, TypeRef('Bool'))
@@ -217,19 +214,55 @@ class ComparisonApiTests(unittest.TestCase):
                 checked(box + order + relay + call)
             with self.assertRaisesRegex(TypecheckError, 'Equatable'):
                 checked(box + order + relay.replace('guarantees Equatable', 'guarantees Ord'))
-            for extra in ('', order):
-                compare = Mock(return_value=('Ordering', 'Flat'))
-                equal = Mock(return_value=False)
-                with patch.dict(BUILTINS, {'test.make': object, 'test.equal': equal, 'test.compare': compare}):
-                    result = self.evaluate(box + equality + extra + relay + call)
-                    self.assertIs(result.environment['x'].value, False)
-                    equal.assert_called_once()
-                    compare.assert_not_called()
-                    if extra:
-                        result = self.evaluate(box + equality + order + 'var x: Ordering = cmp<Box>(make(),make())')
-                        self.assertEqual(result.environment['x'].value, ('Ordering', 'Flat'))
-                        compare.assert_called_once()
-                        equal.assert_called_once()
+            equal = Mock(return_value=False)
+            with patch.dict(BUILTINS, {'test.equal': equal}):
+                with self.assertRaisesRegex(TypecheckError, 'must use core.ord.eq'):
+                    checked(box + equality + order + relay + call)
+                result = self.evaluate(box + equality + relay + call)
+                self.assertIs(result.environment['x'].value, False)
+                equal.assert_called_once()
+
+    def test_equatable_generic_validates_custom_ordering(self):
+        source = ('type Box\nsig make() -> Box { builtin test.make }\n'
+                  'impl Box guarantees Equatable { eq = builtin core.ord.eq }\n'
+                  'impl Box guarantees Ord { cmp = builtin test.compare }\n'
+                  'sig same<T>(T,T) -> Bool { require T guarantees Equatable }\n'
+                  'func same(a: T,b: T) { return eq<T>(a,b) }\n'
+                  'var x: Bool = same<Box>(make(),make())')
+        for tag in ('Left', 'Flat', 'Right', 'Invalid'):
+            compare = Mock(return_value=('Ordering', tag))
+            with patch.dict(BUILTINS, {'test.make': object, 'test.compare': compare}):
+                result = self.evaluate(source)
+            compare.assert_called_once()
+            if tag == 'Invalid':
+                self.assertEqual(result.value_contract_violation.expected_type, TypeRef('Ordering'))
+                self.assertNotIn('x', result.environment)
+            else:
+                self.assertIs(result.environment['x'].value, tag == 'Flat')
+
+    def test_derived_eq_requires_ord(self):
+        with self.assertRaisesRegex(TypecheckError, 'core.ord.eq'):
+            checked('type Box\nimpl Box guarantees Equatable { eq = builtin core.ord.eq }')
+
+    def test_derived_equality_cmp_failures(self):
+        prefix = ('type Box\nimpl Box guarantees Equatable { eq = builtin core.ord.eq }\n'
+                  'impl Box guarantees Ord { cmp = builtin test.compare }\n'
+                  'sig make() -> Box { builtin test.make }\n')
+        compare = Mock(side_effect=RaisedFailure(FailureId.IOErr))
+        with patch.dict(BUILTINS, {'test.make': object, 'test.compare': compare}), patch.dict(
+                MANAGED_FAILURES, {'test.compare': frozenset({FailureId.IOErr})}):
+            for requirement in ('', 'Ord', 'Equatable'):
+                params = '<T>(T,T)' if requirement else '(Box,Box)'
+                typ = 'T' if requirement else 'Box'
+                bound = f'require T guarantees {requirement}' if requirement else ''
+                relay = (f'sig same{params} -> Bool {{ {bound} failure {{ IOErr }} }}\n'
+                         f'func same(a: {typ},b: {typ}) {{ return eq<{typ}>(a,b) }}\n')
+                with self.assertRaisesRegex(TypecheckError, 'undeclared failures: IOErr'):
+                    checked(prefix + relay.replace('failure { IOErr }', 'failure { Never }'))
+                call = 'same<Box>' if requirement else 'same'
+                result = self.evaluate(prefix + relay + f'var x: Bool = {call}(make(),make())')
+                self.assertIsNone(result.contract_violation)
+                self.assertEqual([e.failure_id for e in result.failure_history], [FailureId.IOErr])
 
     def test_equality_validates_direct_bool_result(self):
         with patch.dict(BUILTINS, {'core.string.eq': lambda a, b: 1}):

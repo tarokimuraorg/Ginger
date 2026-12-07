@@ -444,8 +444,9 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
                            and r.guarantee_name == resolved.deferred_guarantee)
         selected_type = resolved.type_bindings[requirement.type_var]
         owner = guarantee_method(syms.guarantees, resolved.deferred_guarantee, resolved.deferred_method)
-        resolved = replace(resolved, implementation=syms.impls.get(
-            (type_identity_key(selected_type), owner[0], resolved.deferred_method)))
+        implementation, projection = syms.resolve_method(
+            type_identity_key(selected_type), owner[0], resolved.deferred_method, resolved.comparison_projection)
+        resolved = replace(resolved, implementation=implementation, comparison_projection=projection)
     if checked.argument_order:
         indices = sorted(range(len(argument_results)), key=checked.argument_order.__getitem__)
         argument_results = [argument_results[i] for i in indices]

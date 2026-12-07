@@ -58,6 +58,9 @@ class NamedContract:
     failures: FailureContract
 
 
+ORD_DERIVED_EQ = "core.ord.eq"
+
+
 @dataclass(frozen=True)
 class Symbols:
 
@@ -75,6 +78,13 @@ class Symbols:
     binding_types: Dict[int, TypeRef]  # Checked assignment targets, independent of Cell metadata
     expression_types: Dict[int, TypeRef]  # Static, per-check expression annotations
     resolved_calls: Dict[int, ResolvedCall]  # Shared by effects and runtime; keyed by expression id.
+
+    def resolve_method(self, typ: TypeIdentityKey, owner: str, method: str,
+                       projection: str | None = None) -> tuple[str | None, str | None]:
+        implementation = self.impls.get((typ, owner, method))
+        if implementation == ORD_DERIVED_EQ:
+            return self.impls[(typ, "Ord", "cmp")], "eq"
+        return implementation, projection
 
 
 def _validate_concrete_identity(typ: TypeRef, position: str) -> None:
@@ -665,6 +675,8 @@ def build_symbols(prog: Program) -> Symbols:
             if item.name in funcs:
                 raise TypecheckError(f"duplicate func '{item.name}'")
             
+            if item.name in {"eq", "cmp", "gt", "lt"} and item.name in sigs and sigs[item.name].requires:
+                raise TypecheckError(f"cannot replace standard comparison dispatch for '{item.name}'")
             funcs[item.name] = item
 
             # func には必ず sig が必要
@@ -836,7 +848,12 @@ def _validate_catalog(syms: Symbols, explicit_impls: set[Tuple[TypeIdentityKey, 
 
     # 3) builtin 名が BUILTINS に存在するか
     for (t, g, m), builtin_name in syms.impls.items():
-        if builtin_name not in BUILTINS:
+        derived_eq = (g, m) == ("Equatable", "eq") and (t, "Ord") in explicit_impls
+        if derived_eq:
+            if builtin_name != ORD_DERIVED_EQ:
+                raise TypecheckError(f"Equatable.eq for Ord type '{t}' must use {ORD_DERIVED_EQ}")
+            continue
+        if builtin_name not in BUILTINS or builtin_name == ORD_DERIVED_EQ:
             raise TypecheckError(
                 f"unknown builtin '{builtin_name}' for impl {t} guarantees {g}.{m}"
             )
