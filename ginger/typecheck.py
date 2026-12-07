@@ -7,8 +7,8 @@ from .string_value import STRING_MAX_LENGTH
 from .numeric import float_value_error, can_widen, INT_MIN, INT_MAX, INT64_MIN, INT64_MAX
 from .builtin import builtin_failure_contract
 from .symbols_builder import (build_symbols, thunk_result, normalize_types, ResolvedCall,
-                              _same_type, signature_contract, guarantee_satisfies, guarantee_method)
-from ginger.core.failure_spec import FailureId, FailureSet, EMPTY_FAILURES, union_failures
+                              _same_type, signature_contract, cmp_signature_contract, guarantee_satisfies, guarantee_method)
+from ginger.core.failure_spec import FailureId, FailureSet, EMPTY_FAILURES
 from ginger.core.failure_contract import (
     FailureContract, substitute_contract, union_contracts, uncovered_contract,
 )
@@ -130,17 +130,22 @@ def symbolic_effect_call(call: CallExpr, env: Dict[str, Binding], syms) -> Failu
                     f"unknown inherited method '{resolved.deferred_method}' "
                     f"in guarantee '{resolved.deferred_guarantee}'"
                 )
-            implementation_effect = union_failures(implementation_effect, *(
-                builtin_failure_contract(EMPTY_FAILURES, syms.resolve_method(typ, guarantee, method)[0],
-                                         direct_builtin=False)
-                for typ, guarantee, method in syms.impls
-                if guarantee == owner[0]
-                and method == resolved.deferred_method
-                # Only types satisfying the child's required capability can
-                # reach this call. Parent-only impls must not contribute effects.
-                and resolved.deferred_guarantee in syms.type_guarantees.get(typ, ())
-                and satisfies_effect_requirements(typ, resolved.deferred_requirements, syms)
-            ))
+            for typ, guarantee, method in syms.impls:
+                if (guarantee != owner[0] or method != resolved.deferred_method
+                        or resolved.deferred_guarantee not in syms.type_guarantees.get(typ, ())
+                        or not satisfies_effect_requirements(typ, resolved.deferred_requirements, syms)):
+                    continue
+                implementation, projection = syms.resolve_method(typ, guarantee, method)
+                implementation_effect |= builtin_failure_contract(EMPTY_FAILURES, implementation, direct_builtin=False)
+                if projection == "eq":
+                    cmp_effect = cmp_signature_contract(syms, resolved.parameter_types[0])
+                    # Keep symbolic conditions for the caller, but only when
+                    # this reachable Ord implementation can satisfy them.
+                    reachable = frozenset(c for c in cmp_effect.conditional if typ in syms.typegroups[c.group_name])
+                    callee_eff = union_contracts(callee_eff, FailureContract(cmp_effect.unconditional, reachable))
+        elif resolved.comparison_projection == "eq":
+            callee_eff = union_contracts(callee_eff, cmp_signature_contract(
+                syms, resolved.parameter_types[0]))
         implementation_effect -= frozenset(
             c.failure_id for c in syms.sig_conditional_failures[call.callee])
         callee_eff = union_contracts(callee_eff, FailureContract(implementation_effect))

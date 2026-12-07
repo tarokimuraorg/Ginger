@@ -1,9 +1,14 @@
 import itertools
+import json
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
 import sys
 import unittest
 from unittest.mock import Mock, patch
 
 from test_failure_contract import checked, output
+from ginger.core.catalog_loader import load_core_catalog_json
 from ginger.ast import TypeRef
 from ginger.builtin import BUILTINS, MANAGED_FAILURES, project_comparison
 from ginger.eval import eval_program
@@ -17,6 +22,19 @@ ORD_RETURNS = {'cmp': 'Ordering', 'balance': 'Ordering', 'slope': 'Slope',
            'lt': 'Bool', 'gt': 'Bool'}
 
 RETURNS = {**ORD_RETURNS, 'eq': 'Bool'}
+
+
+@contextmanager
+def cmp_signature_failure(failure):
+    catalog = Path(__file__).resolve().parents[1] / 'ginger/catalog/ordering.json'
+    ordering = json.loads(catalog.read_text())
+    next(sig for sig in ordering['sigs'] if sig['name'] == 'cmp')['failures'] = [failure]
+    with tempfile.TemporaryDirectory() as directory:
+        copy = Path(directory) / catalog.name
+        copy.write_text(json.dumps(ordering))
+        with patch('ginger.core.prelude.load_core_catalog_json',
+                   side_effect=lambda path: load_core_catalog_json(copy if path == catalog else path)):
+            yield
 
 
 class ComparisonApiTests(unittest.TestCase):
@@ -243,6 +261,61 @@ class ComparisonApiTests(unittest.TestCase):
     def test_derived_eq_requires_ord(self):
         with self.assertRaisesRegex(TypecheckError, 'core.ord.eq'):
             checked('type Box\nimpl Box guarantees Equatable { eq = builtin core.ord.eq }')
+
+    def test_cmp_signature_only_failure(self):
+        compare = Mock(side_effect=RaisedFailure(FailureId.IOErr))
+        with cmp_signature_failure('IOErr'), patch.dict(BUILTINS, {'core.int.cmp': compare}):
+            for name, result_type in [('cmp', 'Ordering'), ('eq', 'Bool')]:
+                with self.assertRaisesRegex(TypecheckError, 'undeclared failures: IOErr'):
+                    checked(f'sig check() -> {result_type} {{}} '
+                            f'func check() {{ return {name}<Int>(1,2) }}')
+                result = self.evaluate(f'var x: {result_type} = {name}<Int>(1,2)')
+                self.assertIsNone(result.contract_violation)
+                self.assertEqual([e.failure_id for e in result.failure_history], [FailureId.IOErr])
+                compare.assert_called_once()
+                compare.reset_mock()
+            checked('sig check() -> Bool {} func check() { return eq<String>("a","b") }')
+
+    def test_conditional_cmp_signature_through_generic_thunk(self):
+        condition = {'failure': 'IOErr', 'when': {'typevar': 'T', 'in': 'BoundedArithmetic'}}
+        compare = Mock(side_effect=RaisedFailure(FailureId.IOErr))
+        with cmp_signature_failure(condition), patch.dict(BUILTINS, {'core.int.cmp': compare}):
+            for bound in ('Ord', 'Equatable'):
+                source = (f'sig same<U>(U,U) -> Bool {{ require U guarantees {bound} '
+                          'failure { IOErr when U in BoundedArithmetic } } '
+                          'func same(a: U,b: U) { return eq<U>(a,b) } '
+                          'sigtype Saved<V>() -> Bool { failure { IOErr when V in BoundedArithmetic } } '
+                          f'sig relay<V>(V,V) -> Bool {{ require V guarantees {bound} '
+                          'failure { IOErr when V in BoundedArithmetic } } '
+                          'func relay(a: V,b: V) { return same<V>(a,b) } ')
+                with self.assertRaisesRegex(TypecheckError, 'IOErr'):
+                    checked(source.replace('IOErr when U in BoundedArithmetic', 'Never'))
+                result = self.evaluate(source + 'let t: Thunk<Saved<Int>> = thunk(relay<Int>(1,2)) '
+                                       'var x: Bool = force(t) '
+                                       'resolve x { IOErr { x = eq<String>("a","a") } } '
+                                       'let u: Thunk<Saved<Float>> = thunk(relay<Float>(1.0,2.0)) '
+                                       'var y: Bool = force(u)')
+                self.assertIsNone(result.contract_violation)
+                self.assertEqual([e.failure_id for e in result.failure_history], [FailureId.IOErr])
+                self.assertEqual(result.unresolved_events, ())
+                self.assertIs(result.environment['x'].value, True)
+                self.assertIs(result.environment['y'].value, False)
+                compare.assert_called_once()
+                compare.reset_mock()
+            with patch.dict(BUILTINS, {'core.float.cmp': compare}):
+                result = self.evaluate('var x: Bool = eq<Float>(1.0,2.0)')
+                self.assertIsNotNone(result.contract_violation)
+                self.assertEqual(result.failure_history, ())
+
+    def test_cmp_signature_respects_reachable_equatable_types(self):
+        source = ('typegroup TextOnly { String } '
+                  'sig same<U>(U,U) -> Bool { require U guarantees Equatable require U in TextOnly } '
+                  'func same(a: U,b: U) { return eq<U>(a,b) } '
+                  'var x: Bool = same<String>("a","a")')
+        with cmp_signature_failure('IOErr'):
+            self.assertIs(self.evaluate(source).environment['x'].value, True)
+            with self.assertRaisesRegex(TypecheckError, 'undeclared failures: IOErr'):
+                checked(source.replace('require U in TextOnly', ''))
 
     def test_derived_equality_cmp_failures(self):
         prefix = ('type Box\nimpl Box guarantees Equatable { eq = builtin core.ord.eq }\n'

@@ -900,6 +900,11 @@ def signature_contract(syms: Symbols, name: str) -> FailureContract:
     return FailureContract(syms.sig_failures[name], syms.sig_conditional_failures[name])
 
 
+def cmp_signature_contract(syms: Symbols, operand_type: TypeRef) -> FailureContract:
+    parameter, = syms.sigs["cmp"].type_params
+    return substitute_contract(signature_contract(syms, "cmp"), {parameter: operand_type}, syms.typegroups)
+
+
 def instantiated_signature_failures(syms: Symbols, name: str, bindings) -> FailureSet:
     return substitute_contract(signature_contract(syms, name), bindings,
                                syms.typegroups).concrete_failures()
