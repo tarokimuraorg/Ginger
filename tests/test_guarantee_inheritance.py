@@ -69,6 +69,31 @@ class GuaranteeInheritanceTests(unittest.TestCase):
         self.assertEqual(result.environment["concrete"].value, -2)
         self.assertEqual(result.environment["deferred"].value, -3)
 
+    def test_inherited_deferred_method_includes_parent_failure_effects(self):
+        # A Child requirement dispatches the method from Parent. Its managed
+        # failure must be visible to symbolic checking before any call runs.
+        declarations = (
+            "guarantee Parent { combine(self: Self, other: Self) -> Self }\\n"
+            "guarantee Child extends Parent {}\\n"
+            "impl Int guarantees Parent { combine = builtin core.int.add }\\n"
+            "impl Int guarantees Child {}\\n"
+            "sig combine<T>(T,T) -> T { require T guarantees Child }\\n"
+        )
+        generic = (
+            "sig relay<T>(T,T) -> T { require T guarantees Child }\\n"
+            "func relay(a: T,b: T) { return combine<T>(a,b) }\\n"
+        )
+        with self.assertRaisesRegex(TypecheckError, "undeclared failures: .*IntegerOverflow"):
+            run(declarations + generic)
+        # Declaring the propagated failure makes the function well-typed.
+        with_failure = generic.replace(
+            "require T guarantees Child }",
+            "require T guarantees Child failure { IntegerOverflow } }",
+        )
+        result = run(declarations + with_failure + "var result: Int = relay<Int>(1,2)")
+        self.assertEqual(result.environment["result"].value, 3)
+        self.assertIsNone(result.contract_violation)
+
     def test_unknown_parent_rejected(self):
         with self.assertRaisesRegex(TypecheckError, "unknown parent guarantee 'Missing'"):
             compile("guarantee Child extends Missing { op(self: Self) -> Self }")
