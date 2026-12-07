@@ -117,6 +117,8 @@ def prepare_typed_value(value, source_type, target_type, *, boundary, implementa
         validate_runtime_value(value, source_type, implementation=implementation,
                                call_id=context.current_call_id, boundary_kind=boundary)
         prepared = widen_value(value, source_type, target_type)
+        if prepared is value and source_type == target_type == TypeRef("String"):
+            return prepared
         validate_runtime_value(prepared, target_type, implementation=implementation,
                                call_id=context.current_call_id, boundary_kind=boundary)
         return prepared
