@@ -123,8 +123,12 @@ def symbolic_effect_call(call: CallExpr, env: Dict[str, Binding], syms) -> Failu
                 )
             implementation_effect = union_failures(implementation_effect, *(
                 builtin_failure_contract(EMPTY_FAILURES, implementation, direct_builtin=False)
-                for (_, guarantee, method), implementation in syms.impls.items()
-                if guarantee == owner[0] and method == resolved.deferred_method
+                for (typ, guarantee, method), implementation in syms.impls.items()
+                if guarantee == owner[0]
+                and method == resolved.deferred_method
+                # Only types satisfying the child's required capability can
+                # reach this call. Parent-only impls must not contribute effects.
+                and resolved.deferred_guarantee in syms.type_guarantees.get(typ, ())
             ))
         implementation_effect -= frozenset(
             c.failure_id for c in syms.sig_conditional_failures[call.callee])
