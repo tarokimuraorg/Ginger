@@ -94,6 +94,30 @@ class GuaranteeInheritanceTests(unittest.TestCase):
         self.assertEqual(result.environment["result"].value, 3)
         self.assertIsNone(result.contract_violation)
 
+    def test_deferred_inherited_effects_ignore_parent_only_types(self):
+        # Int has only Parent: its IntegerOverflow cannot occur in a call
+        # constrained to Child. Float has Child: its FloatOverflow must count.
+        declarations = (
+            "guarantee Parent { combine(self: Self, other: Self) -> Self }\n"
+            "guarantee Child extends Parent {}\n"
+            "impl Int guarantees Parent { combine = builtin core.int.add }\n"
+            "impl Float guarantees Parent { combine = builtin core.float.add }\n"
+            "impl Float guarantees Child {}\n"
+            "sig combine<T>(T,T) -> T { require T guarantees Child }\n"
+        )
+        generic = (
+            "sig relay<T>(T,T) -> T { require T guarantees Child "
+            "failure { FloatOverflow } }\n"
+            "func relay(a: T,b: T) { return combine<T>(a,b) }\n"
+        )
+        result = run(declarations + generic + "var result: Float = relay<Float>(1.0,2.0)")
+        self.assertEqual(result.environment["result"].value, 3.0)
+        self.assertIsNone(result.contract_violation)
+        with self.assertRaisesRegex(TypecheckError, "undeclared failures: .*FloatOverflow"):
+            run(declarations + generic.replace("failure { FloatOverflow } ", ""))
+        with self.assertRaisesRegex(TypecheckError, "does not guarantee Child"):
+            run(declarations + generic + "var result: Int = relay<Int>(1,2)")
+
     def test_unknown_parent_rejected(self):
         with self.assertRaisesRegex(TypecheckError, "unknown parent guarantee 'Missing'"):
             compile("guarantee Child extends Missing { op(self: Self) -> Self }")
