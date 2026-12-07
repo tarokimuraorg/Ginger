@@ -110,11 +110,21 @@ def symbolic_effect_call(call: CallExpr, env: Dict[str, Binding], syms) -> Failu
         implementation_effect = builtin_failure_contract(
             EMPTY_FAILURES, resolved.implementation, direct_builtin=sig.builtin is not None)
         if resolved.deferred_guarantee is not None:
-            # Only implementations of this capability and method contribute.
+            # Inherited methods dispatch through their declaring guarantee.
+            # Collect effects from that same implementation set, not the
+            # child's name, or generic callers can silently lose failures.
+            owner = guarantee_method(
+                syms.guarantees, resolved.deferred_guarantee, resolved.deferred_method
+            )
+            if owner is None:
+                raise TypecheckError(
+                    f"unknown inherited method '{resolved.deferred_method}' "
+                    f"in guarantee '{resolved.deferred_guarantee}'"
+                )
             implementation_effect = union_failures(implementation_effect, *(
                 builtin_failure_contract(EMPTY_FAILURES, implementation, direct_builtin=False)
                 for (_, guarantee, method), implementation in syms.impls.items()
-                if guarantee == resolved.deferred_guarantee and method == resolved.deferred_method
+                if guarantee == owner[0] and method == resolved.deferred_method
             ))
         implementation_effect -= frozenset(
             c.failure_id for c in syms.sig_conditional_failures[call.callee])
