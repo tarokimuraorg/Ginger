@@ -214,7 +214,7 @@ class GenericGuaranteeTests(unittest.TestCase):
 
     def test_thunk_captures_generic_dispatch_binding(self):
         source = ('sigtype DeferredComparison() -> Bool {}\n'
-                  'sig delayed<T>(T,T) -> Thunk<DeferredComparison> { require T guarantees Ord }\n'
+                  'sig delayed<T>(T,T) -> Thunk<DeferredComparison> { require T guarantees Equatable }\n'
                   'func delayed(a: T,b: T) { return thunk(eq<T>(a,b)) }\n'
                   'var first: Bool = force(delayed<Int>(1,1))\n'
                   'var second: Bool = force(delayed<Float>(1.0,2.0))')

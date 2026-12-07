@@ -99,9 +99,10 @@ BUILTINS: Dict[str, BuiltinFn] = {
     "core.int.cmp": _cmp_result,
     "core.float.cmp": _cmp_result,
 
-    # --- eq (via cmp) ---
-    "core.int.eq":   lambda a, b: (_cmp_result(a, b)[1] == "Flat"),
-    "core.float.eq": lambda a, b: (_cmp_result(a, b)[1] == "Flat"),
+    # --- Equatable.eq ---
+    "core.int.eq":   lambda a, b: a == b,
+    "core.float.eq": lambda a, b: a == b,
+    "core.string.eq": lambda a, b: a == b,
 
     # --- lt (via cmp) ---
     "core.int.lt":   lambda a, b: (_cmp_result(a, b)[1] == "Right"),
@@ -121,8 +122,6 @@ def project_comparison(value: OrderingValue, projection: str) -> Value:
     """Interpret a validated canonical Ord.cmp result without another call."""
     if projection == "balance":
         return value
-    if projection == "eq":
-        return value[1] == "Flat"
     if projection == "lt":
         return value[1] == "Right"
     if projection == "gt":
