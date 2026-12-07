@@ -24,6 +24,20 @@ _PRECEDENCE = {
     "/": 20,
 }
 
+_STRING_PREVIEW_LENGTH = 80
+
+
+def _format_token_for_error(token: Token) -> str:
+    if token.kind == "STRING":
+        preview = token.text[:_STRING_PREVIEW_LENGTH]
+        if len(token.text) > _STRING_PREVIEW_LENGTH:
+            preview += "..."
+        text = repr(preview)
+    else:
+        text = f"'{token.text}'"
+    return f"{token.kind}({text}) at {token.pos}"
+
+
 class Parser:
 
     def __init__(self, toks: List[Token]):
@@ -52,7 +66,7 @@ class Parser:
         t = self.cur()
         if not self.match(kind, text):
             exp = f"{kind}('{text}')" if text else kind
-            raise SyntaxError(f"Expected {exp} but got {t.kind}('{t.text}') at {t.pos}")
+            raise SyntaxError(f"Expected {exp} but got {_format_token_for_error(t)}")
         self.i += 1
         return t
 
@@ -132,7 +146,7 @@ class Parser:
             return ExprStmt(expr=expr)
         
         t = self.cur()
-        raise SyntaxError(f"Unexpected toplevel token {t.kind}('{t.text}') at {t.pos}")
+        raise SyntaxError(f"Unexpected toplevel token {_format_token_for_error(t)}")
     
 
     # ---- shared ----
@@ -459,7 +473,7 @@ class Parser:
                 continue
 
             t = self.cur()
-            raise SyntaxError(f"Unexpected token in sig body {t.kind}('{t.text}') at {t.pos}")
+            raise SyntaxError(f"Unexpected token in sig body {_format_token_for_error(t)}")
 
         self.eat("SYM", "}")
 
@@ -509,7 +523,7 @@ class Parser:
 
         t = self.cur()
         raise SyntaxError(
-            f"Expected 'in' or 'guarantees' after require, got {t.kind}('{t.text}') at {t.pos}"
+            f"Expected 'in' or 'guarantees' after require, got {_format_token_for_error(t)}"
         )
 
     # ---- let/var decl ----
@@ -690,7 +704,7 @@ class Parser:
             return FloatLit(float(text), source_text=text)
 
         t = self.cur()
-        raise SyntaxError(f"Unexpected token {t.kind}('{t.text}') at {t.pos} in expression")
+        raise SyntaxError(f"Unexpected token {_format_token_for_error(t)} in expression")
 
 
     def parse_args(self) -> Tuple[List[Arg], str]:
