@@ -184,7 +184,7 @@ class FloatUnderflowTests(unittest.TestCase):
     def test_add_sub_contracts_and_argument_failure_propagation(self):
         for op in ['add', 'sub']:
             source = ('sig f<T>(T,T) -> T { require T guarantees ' +
-                      ('Addable' if op == 'add' else 'Subtractable') +
+                      ('Addable failure { StringOverflow when T in BoundedString }' if op == 'add' else 'Subtractable') +
                       ' failure { IntegerOverflow when T in BoundedArithmetic } '
                       'failure { FloatOverflow when T in FiniteArithmetic } }\n' +
                       f'func f(a: T,b: T) {{ return {op}<T>(a,b) }}\n')

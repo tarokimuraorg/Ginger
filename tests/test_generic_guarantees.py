@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from test_failure_contract import checked, output, recorded
 from ginger.ast import CallExpr, TypeRef
-from ginger.builtin import BUILTINS, INT_ARITHMETIC_FAILURES
+from ginger.builtin import BUILTINS, MANAGED_FAILURES
 from ginger.core.failure_spec import FailureId, EMPTY_FAILURES, failures
 from ginger.diagnostics import Diagnostics
 from ginger.errors import TypecheckError
@@ -16,10 +16,10 @@ from ginger.typecheck import Binding, effect_expr, typecheck_program
 
 INT_OVERFLOW = failures(FailureId.IntegerOverflow)
 FLOAT_OVERFLOW = failures(FailureId.FloatOverflow)
-OVERFLOW = INT_OVERFLOW | FLOAT_OVERFLOW
+OVERFLOW = INT_OVERFLOW | FLOAT_OVERFLOW | failures(FailureId.StringOverflow)
 
 
-def addition(body, *, requires='require T guarantees Addable', contract='failure { IntegerOverflow, FloatOverflow }'):
+def addition(body, *, requires='require T guarantees Addable', contract='failure { IntegerOverflow, FloatOverflow, StringOverflow }'):
     return (f'sig addTwo<T>(T,T) -> T {{ {requires} {contract} }}\n'
             f'func addTwo(a: T,b: T) {{ return {body} }}\n')
 
@@ -40,9 +40,9 @@ class GenericGuaranteeTests(unittest.TestCase):
                     contract = 'failure { IntegerOverflow }'
                     if conditional:
                         contract = ('failure { IntegerOverflow when T in BoundedArithmetic, '
-                                    'FloatOverflow when T in FiniteArithmetic }')
+                                    'FloatOverflow when T in FiniteArithmetic, StringOverflow when T in BoundedString }')
                     else:
-                        contract += ' failure { FloatOverflow }'
+                        contract += ' failure { FloatOverflow, StringOverflow }'
                     for typ, args, expected in [('Int', '1,2', '3\n'),
                                                 ('Float', '1.0,2.0', '3.0\n'),
                                                 ('Int64', '1i64,2i64', None)]:
@@ -128,7 +128,7 @@ class GenericGuaranteeTests(unittest.TestCase):
     def test_conservative_union_ignores_unrelated_builtin_contracts(self):
         unrelated = {'core.int.neg': failures(FailureId.IOErr),
                         'core.int.sub': failures(FailureId.PrintErr)}
-        with patch.dict(INT_ARITHMETIC_FAILURES, unrelated):
+        with patch.dict(MANAGED_FAILURES, unrelated):
             program, syms, _, _ = self.annotated(addition('add<T>(a,b)'))
         call = syms.funcs['addTwo'].body.stmts[0].expr
         env = {'a': Binding(TypeRef('T'), False), 'b': Binding(TypeRef('T'), False)}
@@ -140,7 +140,7 @@ class GenericGuaranteeTests(unittest.TestCase):
                 addition(body) + 'var x: Float = addTwo<Float>(1.0,2.0)')
             self.assertEqual(effect_expr(program.items[-1].expr, bindings, syms), OVERFLOW)
             self.assertEqual(bindings['x'].latest_write_failures, OVERFLOW)
-            self.assertEqual([d.message for d in diags], ['unhandled failures: FloatOverflow, IntegerOverflow'])
+            self.assertEqual([d.message for d in diags], ['unhandled failures: FloatOverflow, IntegerOverflow, StringOverflow'])
 
     def test_negatable_capability_and_unary_sugar(self):
         for body in ['neg<T>(x)', '(-x)', '-x']:
@@ -182,7 +182,7 @@ class GenericGuaranteeTests(unittest.TestCase):
 
     def test_nested_generic_substitution_and_frame_bindings(self):
         source = (addition('(a + b)') +
-                    'sig relay<U>(U,U) -> U { require U guarantees Addable failure { IntegerOverflow, FloatOverflow } }\n'
+                    'sig relay<U>(U,U) -> U { require U guarantees Addable failure { IntegerOverflow, FloatOverflow, StringOverflow } }\n'
                     'func relay(a: U,b: U) { return addTwo<U>(a,b) }\n'
                     'print<Int>(relay<Int>(1,2))\nprint<Float>(relay<Float>(1.0,2.0))')
         program, syms, _, _ = self.annotated(source)
@@ -209,7 +209,7 @@ class GenericGuaranteeTests(unittest.TestCase):
     def test_nested_caller_needs_its_own_capability(self):
         with self.assertRaisesRegex(TypecheckError, 'does not guarantee Addable'):
             checked(addition('add<T>(a,b)') +
-                    'sig relay<U>(U,U) -> U { failure { IntegerOverflow, FloatOverflow } }\n'
+                    'sig relay<U>(U,U) -> U { failure { IntegerOverflow, FloatOverflow, StringOverflow } }\n'
                     'func relay(a: U,b: U) { return addTwo<U>(a,b) }')
 
     def test_thunk_captures_generic_dispatch_binding(self):

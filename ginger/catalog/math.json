@@ -53,10 +53,16 @@
     }
   ],
   "typegroups": [
+    { "name": "BoundedString", "members": [{ "ref": "String" }] },
     { "name": "FiniteArithmetic", "members": [{ "ref": "Float" }] },
     { "name": "BoundedArithmetic", "members": [{ "ref": "Int" }] }
   ],
   "impls": [
+    {
+      "type": { "ref": "String" },
+      "guarantee": "Addable",
+      "methods": [{ "name": "add", "builtin": "core.string.add" }]
+    },
     {
       "type": {
         "ref": "Int64"
@@ -120,6 +126,10 @@
         { "kind": "guarantees", "type_var": "T", "guarantee": "Addable" }
       ],
       "failures": [
+        {
+          "failure": "StringOverflow",
+          "when": { "typevar": "T", "in": "BoundedString" }
+        },
         {
           "failure": "IntegerOverflow",
           "when": { "typevar": "T", "in": "BoundedArithmetic" }

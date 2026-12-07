@@ -84,6 +84,7 @@ class FailureBlockTests(unittest.TestCase):
         source = '''sig addBoth<T>(T, T) -> T {
     require T guarantees Addable
     failure {
+        StringOverflow when T in BoundedString,
         IntegerOverflow when T in BoundedArithmetic,
         FloatOverflow when T in FiniteArithmetic,
         FloatUnderflow when T in FiniteArithmetic

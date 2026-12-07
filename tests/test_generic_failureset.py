@@ -16,6 +16,7 @@ from test_failure_contract import checked, recorded
 
 
 DEFINITION = '''failureset AddFailures(T) {
+    StringOverflow when T in BoundedString,
     IntegerOverflow when T in BoundedArithmetic,
     FloatOverflow when T in FiniteArithmetic,
     FloatUnderflow when T in FiniteArithmetic,
@@ -39,6 +40,7 @@ FLOAT = frozenset({F.FloatOverflow, F.FloatUnderflow})
 
 def symbolic(variable):
     return FailureContract(EMPTY_FAILURES, frozenset({
+        ConditionalFailure(F.StringOverflow, variable, 'BoundedString'),
         ConditionalFailure(F.IntegerOverflow, variable, 'BoundedArithmetic'),
         ConditionalFailure(F.FloatOverflow, variable, 'FiniteArithmetic'),
         ConditionalFailure(F.FloatUnderflow, variable, 'FiniteArithmetic'),
@@ -59,13 +61,13 @@ class GenericFailureSetTests(unittest.TestCase):
         program = parse(DEFINITION + CALCULATE)
         declaration = program.items[0]
         self.assertEqual(declaration.type_param, 'T')
-        self.assertEqual(len(declaration.members), 3)
+        self.assertEqual(len(declaration.members), 4)
         self.assertIs(lower_program(program).items[0], declaration)
         self.assertEqual(program.items[1].failures,
                          [FailureSetRef('AddFailures', TypeRef('T'))])
 
     def test_concrete_expansion_and_empty_contract(self):
-        for typ, expected in [('Int', INTEGER), ('Float', FLOAT), ('String', EMPTY_FAILURES)]:
+        for typ, expected in [('Int', INTEGER), ('Float', FLOAT), ('String', frozenset({F.StringOverflow})), ('Bool', EMPTY_FAILURES)]:
             with self.subTest(typ=typ):
                 syms = build_symbols(parse(DEFINITION +
                     f'sigtype D() -> {typ} {{ failure {{ AddFailures({typ}) }} }} sig f() -> Thunk<D> '
@@ -78,7 +80,7 @@ class GenericFailureSetTests(unittest.TestCase):
         self.assertEqual(signature_contract(syms, 'inner'), symbolic('U'))
         from ginger.core.failure_contract import substitute_contract
         effect = signature_contract(syms, 'calculate')
-        for name, expected in [('Int', INTEGER), ('Float', FLOAT), ('String', EMPTY_FAILURES)]:
+        for name, expected in [('Int', INTEGER), ('Float', FLOAT), ('String', frozenset({F.StringOverflow})), ('Bool', EMPTY_FAILURES)]:
             concrete = substitute_contract(effect, {'T': TypeRef(name)}, syms.typegroups)
             self.assertEqual(concrete, FailureContract(expected))
 
@@ -162,7 +164,7 @@ failureset Basic { DivideByZero }
 failureset Other(U) {
  IntegerOverflow when U in BoundedArithmetic,
  FloatOverflow when U in FiniteArithmetic,
- FloatUnderflow when U in FiniteArithmetic,
+ StringOverflow when U in BoundedString, FloatUnderflow when U in FiniteArithmetic,
 }
 sig f<T>(T) -> T { failure { Basic, DivideByZero, AddFailures(T), Other(T) } }
 func f(x: T) { return x }
@@ -183,7 +185,7 @@ print<Int>(run<Float>(1.0,thunk(calculate<Int>(1,2))))
     def test_explicit_conditions_and_local_thunk_annotation(self):
         explicit = ("IntegerOverflow when U in BoundedArithmetic, "
                     "FloatOverflow when U in FiniteArithmetic, "
-                    "FloatUnderflow when U in FiniteArithmetic")
+                    "StringOverflow when U in BoundedString, FloatUnderflow when U in FiniteArithmetic")
         source = DEFINITION + CALCULATE + INNER.replace('AddFailures(U)', explicit)
         program, syms, _, _ = annotated(source + 'print<Int>(inner<Int>(1,2))')
         self.assertEqual(signature_contract(syms, 'inner'), symbolic('U'))

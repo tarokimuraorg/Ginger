@@ -25,9 +25,10 @@ BOUNDED_OVERFLOW = ConditionalFailure(FailureId.IntegerOverflow, 'T', 'BoundedAr
 FLOAT_OVERFLOW = failures(FailureId.FloatOverflow)
 FINITE_UNDERFLOW = ConditionalFailure(FailureId.FloatUnderflow, 'T', 'FiniteArithmetic')
 FINITE_OVERFLOW = ConditionalFailure(FailureId.FloatOverflow, 'T', 'FiniteArithmetic')
-CONDITIONAL_OVERFLOW = FailureContract(EMPTY_FAILURES, frozenset({BOUNDED_OVERFLOW, FINITE_OVERFLOW}))
+STRING_OVERFLOW = ConditionalFailure(FailureId.StringOverflow, 'T', 'BoundedString')
+CONDITIONAL_OVERFLOW = FailureContract(EMPTY_FAILURES, frozenset({BOUNDED_OVERFLOW, FINITE_OVERFLOW, STRING_OVERFLOW}))
 CONDITION = ('failure { IntegerOverflow when T in BoundedArithmetic, '
-             'FloatOverflow when T in FiniteArithmetic }')
+             'FloatOverflow when T in FiniteArithmetic, StringOverflow when T in BoundedString }')
 
 
 def addition(body='add<T>(a,b)', *, requires='require T guarantees Addable', contract=CONDITION):
@@ -90,7 +91,7 @@ class ConditionalFailureTests(unittest.TestCase):
         for body in ['add<T>(a,b)', '(a + b)']:
             _, syms, _, _ = self.annotated(addition(body))
             self.assertEqual(syms.sig_failures['addTwo'], EMPTY_FAILURES)
-            self.assertEqual(syms.sig_conditional_failures['addTwo'], frozenset({BOUNDED_OVERFLOW, FINITE_OVERFLOW}))
+            self.assertEqual(syms.sig_conditional_failures['addTwo'], frozenset({BOUNDED_OVERFLOW, FINITE_OVERFLOW, STRING_OVERFLOW}))
             call = syms.funcs['addTwo'].body.stmts[0].expr
             env = {'a': Binding(TypeRef('T'), False), 'b': Binding(TypeRef('T'), False)}
             contract = symbolic_effect_expr(call, env, syms)
@@ -170,7 +171,7 @@ class ConditionalFailureTests(unittest.TestCase):
 
     def test_nested_generic_condition_substitutes_u_to_t(self):
         source = ('sig inner<U>(U,U) -> U { require U guarantees Addable '
-                  'failure { IntegerOverflow when U in BoundedArithmetic, FloatOverflow when U in FiniteArithmetic } }\n'
+                  'failure { IntegerOverflow when U in BoundedArithmetic, FloatOverflow when U in FiniteArithmetic, StringOverflow when U in BoundedString } }\n'
                   'func inner(a: U,b: U) { return (a + b) }\n'
                   'sig outer<T>(T,T) -> T { require T guarantees Addable ' + CONDITION + ' }\n'
                   'func outer(a: T,b: T) { return inner<T>(a,b) }\n'
@@ -192,16 +193,16 @@ class ConditionalFailureTests(unittest.TestCase):
             checked(addition(contract='failure { IntegerOverflow when T in FiniteArithmetic }'))
         with self.assertRaisesRegex(TypecheckError, 'undeclared failures'):
             checked('sig f<T,U>(T,U) -> T { require T guarantees Addable '
-                    'failure { IntegerOverflow when U in BoundedArithmetic, FloatOverflow when U in FiniteArithmetic } }\n'
+                    'failure { IntegerOverflow when U in BoundedArithmetic, FloatOverflow when U in FiniteArithmetic, StringOverflow when U in BoundedString } }\n'
                     'func f(a: T,b: U) { return add<T>(a,a) }')
 
     def test_unconditional_declared_failure_covers_conditional_effect(self):
         for body in ['add<T>(a,b)', '(a + b)']:
             program, syms, env, _ = self.annotated(
-                addition(body, contract='failure { IntegerOverflow, FloatOverflow }') +
+                addition(body, contract='failure { IntegerOverflow, FloatOverflow, StringOverflow }') +
                 'var x: Int = addTwo<Int>(1,2)\nvar y: Float = addTwo<Float>(1.0,2.0)')
-            self.assertEqual(effect_expr(program.items[-2].expr, env, syms), OVERFLOW | FLOAT_OVERFLOW)
-            self.assertEqual(effect_expr(program.items[-1].expr, env, syms), OVERFLOW | FLOAT_OVERFLOW)
+            self.assertEqual(effect_expr(program.items[-2].expr, env, syms), OVERFLOW | FLOAT_OVERFLOW | failures(FailureId.StringOverflow))
+            self.assertEqual(effect_expr(program.items[-1].expr, env, syms), OVERFLOW | FLOAT_OVERFLOW | failures(FailureId.StringOverflow))
             self.assertEqual(syms.sig_conditional_failures['addTwo'], frozenset())
 
     def test_conditional_declaration_cannot_cover_unconditional_inferred_failure(self):
@@ -311,14 +312,21 @@ class ConditionalFailureTests(unittest.TestCase):
         for operation in ['add', 'sub', 'mul']:
             with self.subTest(operation=operation):
                 self.assertEqual(syms.sig_failures[operation], EMPTY_FAILURES)
-                self.assertEqual(syms.sig_conditional_failures[operation], frozenset({BOUNDED_OVERFLOW, FINITE_OVERFLOW} | ({FINITE_UNDERFLOW} if operation == "mul" else set())))
+                self.assertEqual(syms.sig_conditional_failures[operation], frozenset({BOUNDED_OVERFLOW, FINITE_OVERFLOW} | {"add": {STRING_OVERFLOW}, "mul": {FINITE_UNDERFLOW}}.get(operation, set())))
 
     def test_standard_explicit_and_infix_arithmetic_share_all_contracts(self):
         operations = [('add', '+', 'Addable', 3), ('sub', '-', 'Subtractable', -1),
                       ('mul', '*', 'Multipliable', 2)]
         for operation, operator, guarantee, expected in operations:
-            condition = CONDITION + (" failure { FloatUnderflow when T in FiniteArithmetic }" if operation == "mul" else "")
-            symbolic = FailureContract(EMPTY_FAILURES, CONDITIONAL_OVERFLOW.conditional | frozenset({FINITE_UNDERFLOW})) if operation == "mul" else CONDITIONAL_OVERFLOW
+            condition = 'failure { IntegerOverflow when T in BoundedArithmetic, FloatOverflow when T in FiniteArithmetic }'
+            expected_conditions = {BOUNDED_OVERFLOW, FINITE_OVERFLOW}
+            if operation == 'add':
+                condition = CONDITION
+                expected_conditions.add(STRING_OVERFLOW)
+            elif operation == 'mul':
+                condition += ' failure { FloatUnderflow when T in FiniteArithmetic }'
+                expected_conditions.add(FINITE_UNDERFLOW)
+            symbolic = FailureContract(EMPTY_FAILURES, frozenset(expected_conditions))
             float_effect = FLOAT_OVERFLOW | (failures(FailureId.FloatUnderflow) if operation == "mul" else EMPTY_FAILURES)
             for body in [f'{operation}<T>(a,b)', f'(a {operator} b)']:
                 source = (f'sig generic<T>(T,T) -> T {{ require T guarantees {guarantee} {condition} }}\n'
