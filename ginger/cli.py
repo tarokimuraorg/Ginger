@@ -48,6 +48,13 @@ def main() -> int:
 
         try:
             src = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            print(
+                f"ginger: cannot decode UTF-8 source file {str(path)!r} "
+                f"at byte offset {exc.start}: {exc.reason}",
+                file=sys.stderr,
+            )
+            return 1
         except OSError as exc:
             print(f"ginger: {exc}", file=sys.stderr)
             return 1
