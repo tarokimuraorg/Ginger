@@ -4,7 +4,8 @@ from contextvars import ContextVar
 from .ast import TypeRef
 from .type_identity import type_identity_key
 from .numeric import widen_value
-from .symbols_builder import build_symbols, normalize_types, ResolvedCall, instantiated_signature_failures
+from .symbols_builder import (build_symbols, normalize_types, ResolvedCall,
+                              instantiated_signature_failures, guarantee_method)
 from .typecheck import typecheck_program, resolve_typeref
 from .diagnostics import Diagnostics
 from .errors import EvalError
@@ -442,8 +443,9 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
                            if isinstance(r, RequireGuarantees)
                            and r.guarantee_name == resolved.deferred_guarantee)
         selected_type = resolved.type_bindings[requirement.type_var]
+        owner = guarantee_method(syms.guarantees, resolved.deferred_guarantee, resolved.deferred_method)
         resolved = replace(resolved, implementation=syms.impls.get(
-            (type_identity_key(selected_type), resolved.deferred_guarantee, resolved.deferred_method)))
+            (type_identity_key(selected_type), owner[0], resolved.deferred_method)))
     if checked.argument_order:
         indices = sorted(range(len(argument_results)), key=checked.argument_order.__getitem__)
         argument_results = [argument_results[i] for i in indices]

@@ -142,7 +142,8 @@ class FailureSetRef:
 @dataclass(frozen=True)
 class GuaranteeDecl:
     name: str
-    methods: List[FuncSig]  # signatures inside guarantee
+    methods: List[FuncSig]  # signatures declared by this guarantee
+    extends: str | None = None  # parent capability, not an implementation
 
 @dataclass(frozen=True)
 class TypeDecl:

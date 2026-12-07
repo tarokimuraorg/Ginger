@@ -116,7 +116,10 @@ def load_core_catalog_json(path: Union[str, Path]) -> List[Any]:
             ret = _type_ref(m.get("ret"))
             methods.append(FuncSig(name=mname, params=params, ret=ret))
 
-        out.append(GuaranteeDecl(name=gname, methods=methods))
+        parent = g.get("extends")
+        if parent is not None and not isinstance(parent, str):
+            raise ValueError(f"Guarantee.extends must be str: {g!r}")
+        out.append(GuaranteeDecl(name=gname, methods=methods, extends=parent))
 
     for group in data.get("typegroups", []):
         if (not isinstance(group, dict) or not isinstance(group.get("name"), str)

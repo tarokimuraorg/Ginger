@@ -93,6 +93,29 @@ def _same_type(a: TypeRef, b: TypeRef) -> bool:
     return type_identity_key(a) == type_identity_key(b)
 
 
+def guarantee_satisfies(guarantees: Dict[str, GuaranteeDecl], available: str, required: str) -> bool:
+    """A child guarantee proves all of its ancestor capabilities."""
+    while available is not None:
+        if available == required:
+            return True
+        declaration = guarantees.get(available)
+        available = declaration.extends if declaration is not None else None
+    return False
+
+
+def guarantee_method(guarantees: Dict[str, GuaranteeDecl], name: str, method: str):
+    """Locate the method owner for explicit-implementation dispatch."""
+    while name is not None:
+        declaration = guarantees.get(name)
+        if declaration is None:
+            return None
+        for signature in declaration.methods:
+            if signature.name == method:
+                return name, signature
+        name = declaration.extends
+    return None
+
+
 def _project_method_type(typ: TypeRef, required_type_var: str | TypeRef) -> TypeRef:
     """Project the canonical method contract into its public sig's namespace."""
     if typ.name == "Self" and isinstance(required_type_var, TypeRef):
@@ -474,12 +497,11 @@ def build_symbols(prog: Program) -> Symbols:
         _validate_type_names(item, types, contracts, variables, strict_self)
 
     # Validate definitions before resolving references, for source, internal AST,
-    # and catalog declarations alike. GuaranteeDecl currently supports methods
-    # only; there is no standalone capability-requirement syntax or AST field.
+    # and catalog declarations alike. Inherited methods count as a contract.
     for item in items:
         if not isinstance(item, GuaranteeDecl):
             continue
-        if not item.methods:
+        if not item.methods and item.extends is None:
             raise TypecheckError(
                 f"guarantee {item.name} must declare at least one method or capability requirement"
             )
@@ -509,6 +531,34 @@ def build_symbols(prog: Program) -> Symbols:
             if item.name in types or item.name in groups:
                 raise TypecheckError(f"sigtype name conflict '{item.name}' with type or typegroup")
             named_declarations[item.name] = normalize_types(item, failuresets)
+
+    # Resolve inheritance after collecting all definitions, independent of
+    # declaration order. Reject cycles and implicit method overriding.
+    validated_guarantees: set[str] = set()
+    active_guarantees: set[str] = set()
+
+    def validate_guarantee(name: str):
+        if name in active_guarantees:
+            raise TypecheckError(f"cyclic guarantee inheritance involving '{name}'")
+        if name in validated_guarantees:
+            return
+        active_guarantees.add(name)
+        declaration = guarantees[name]
+        if declaration.extends is not None:
+            parent = declaration.extends
+            if parent not in guarantees:
+                raise TypecheckError(f"unknown parent guarantee '{parent}' for '{name}'")
+            validate_guarantee(parent)
+            for method in declaration.methods:
+                if guarantee_method(guarantees, parent, method.name) is not None:
+                    raise TypecheckError(
+                        f"guarantee '{name}' redeclares inherited method '{method.name}'"
+                    )
+        active_guarantees.remove(name)
+        validated_guarantees.add(name)
+
+    for name in guarantees:
+        validate_guarantee(name)
 
     syms = Symbols(
         types=types,
@@ -544,7 +594,14 @@ def build_symbols(prog: Program) -> Symbols:
     failuresets.type_guarantees = type_guarantees
     for item in items:
         if isinstance(item, ImplDecl):
-            type_guarantees.setdefault(type_identity_key(item.typ), set()).add(item.guarantee)
+            # Capability membership propagates upward. Parent implementations
+            # must still be explicitly present (checked after impl collection).
+            name = item.guarantee
+            while name is not None and name in guarantees:
+                type_guarantees.setdefault(type_identity_key(item.typ), set()).add(name)
+                name = guarantees[name].extends
+            if item.guarantee not in guarantees:
+                type_guarantees.setdefault(type_identity_key(item.typ), set()).add(item.guarantee)
     failuresets.sigtypes = syms.sigtypes
     items = [normalize_types(item, failuresets, signatures[item.name].type_params)
              if isinstance(item, FuncDecl) and item.name in signatures
@@ -672,7 +729,7 @@ def build_symbols(prog: Program) -> Symbols:
             )
         raise TypecheckError(f"unknown register target '{target}'; expected typegroup")
 
-    _validate_catalog(syms)
+    _validate_catalog(syms, seen_impl_pairs)
     return syms
 
 # =====================
@@ -736,7 +793,7 @@ def _conditional_failures(sig, syms, unconditional):
     return frozenset(clauses)
 
 
-def _validate_catalog(syms: Symbols) -> None:
+def _validate_catalog(syms: Symbols, explicit_impls: set[Tuple[TypeIdentityKey, str]]) -> None:
     for sig in syms.sigs.values():
         _validate_requirements(sig, syms)
     for name, sig in syms.sigs.items():
@@ -747,6 +804,14 @@ def _validate_catalog(syms: Symbols) -> None:
         for g in gs:
             if g not in syms.guarantees:
                 raise TypecheckError(f"unknown guarantee '{g}' for type '{t}'")
+
+    # A child impl never silently manufactures the parent's implementation.
+    for t, g in explicit_impls:
+        parent = syms.guarantees[g].extends
+        if parent is not None and (t, parent) not in explicit_impls:
+            raise TypecheckError(
+                f"type '{t}' implements '{g}' but missing impl for parent guarantee '{parent}'"
+            )
 
     # Reject surplus methods only after all guarantee references are valid.
     for t, g, method in syms.impls:
@@ -782,13 +847,11 @@ def _validate_catalog(syms: Symbols) -> None:
         requirements = [r for r in sig.requires if isinstance(r, RequireGuarantees)]
         if len(requirements) != 1:
             continue
-        guarantee = syms.guarantees.get(requirements[0].guarantee_name)
-        if guarantee is None:
+        owner = guarantee_method(syms.guarantees, requirements[0].guarantee_name, name)
+        if owner is None:
             continue
-        methods = [method for method in guarantee.methods if method.name == name]
-        if len(methods) != 1:
-            continue
-        method = methods[0]
+        guarantee = syms.guarantees[owner[0]]
+        method = owner[1]
         # self is an explicit parameter, passed along with every other argument.
         if len(sig.params) != len(method.params):
             raise TypecheckError(

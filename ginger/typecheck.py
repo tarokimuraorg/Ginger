@@ -6,7 +6,8 @@ from .type_identity import bind_type, type_identity_key
 from .string_value import STRING_MAX_LENGTH
 from .numeric import float_value_error, can_widen, INT_MIN, INT_MAX, INT64_MIN, INT64_MAX
 from .builtin import builtin_failure_contract
-from .symbols_builder import build_symbols, thunk_result, normalize_types, ResolvedCall, _same_type, signature_contract
+from .symbols_builder import (build_symbols, thunk_result, normalize_types, ResolvedCall,
+                              _same_type, signature_contract, guarantee_satisfies, guarantee_method)
 from ginger.core.failure_spec import FailureId, FailureSet, EMPTY_FAILURES, union_failures
 from ginger.core.failure_contract import (
     FailureContract, substitute_contract, union_contracts, uncovered_contract,
@@ -695,8 +696,12 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
                 )
 
         elif isinstance(req, RequireGuarantees):
-            guaranteed = (RequireGuarantees(concrete.name, req.guarantee_name) in requirements
-                          if concrete.symbolic else req.guarantee_name in
+            guaranteed = (any(
+                isinstance(proof, RequireGuarantees)
+                and proof.type_var == concrete.name
+                and guarantee_satisfies(syms.guarantees, proof.guarantee_name, req.guarantee_name)
+                for proof in requirements
+            ) if concrete.symbolic else req.guarantee_name in
                           syms.type_guarantees.get(type_identity_key(concrete), set()))
             if not guaranteed:
                 raise TypecheckError(
@@ -730,12 +735,13 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
                 selected_type = (resolve_typeref(requirement.type_var, tmap)
                                  if isinstance(requirement.type_var, TypeRef) else tmap[requirement.type_var])
                 if selected_type.symbolic:
-                    guarantee = syms.guarantees[requirement.guarantee_name]
-                    if any(m.name == method for m in guarantee.methods):
+                    if guarantee_method(syms.guarantees, requirement.guarantee_name, method):
                         deferred_guarantee = requirement.guarantee_name
                         deferred_method = method
                 else:
-                    implementation = syms.impls.get((type_identity_key(selected_type), requirement.guarantee_name, method))
+                    owner = guarantee_method(syms.guarantees, requirement.guarantee_name, method)
+                    if owner is not None:
+                        implementation = syms.impls.get((type_identity_key(selected_type), owner[0], method))
         # Symbolic guarantee dispatch selects its implementation in the runtime
         # frame; every other non-user call needs a selected implementation now.
         if implementation is None and deferred_guarantee is None:
