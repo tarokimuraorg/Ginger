@@ -50,6 +50,7 @@ class ResolvedCall:
     comparison_projection: str | None = None
     argument_order: tuple[int, ...] = ()
     deferred_requirements: tuple[RequireClause, ...] = ()
+    deferred_type_var: str | None = None
 
 
 @dataclass(frozen=True)

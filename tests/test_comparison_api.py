@@ -26,10 +26,10 @@ RETURNS = {**ORD_RETURNS, 'eq': 'Bool'}
 
 
 @contextmanager
-def cmp_signature_failure(failure):
+def signature_failure(failure, name="cmp"):
     catalog = Path(__file__).resolve().parents[1] / 'ginger/catalog/ordering.json'
     ordering = json.loads(catalog.read_text())
-    next(sig for sig in ordering['sigs'] if sig['name'] == 'cmp')['failures'] = [failure]
+    next(sig for sig in ordering['sigs'] if sig['name'] == name)['failures'] = [failure]
     with tempfile.TemporaryDirectory() as directory:
         copy = Path(directory) / catalog.name
         copy.write_text(json.dumps(ordering))
@@ -291,9 +291,77 @@ class ComparisonApiTests(unittest.TestCase):
         with self.assertRaisesRegex(TypecheckError, 'unknown method'):
             checked('type Box\nimpl Box guarantees Equatable { other = builtin core.ord.eq }')
 
+    def test_conditional_signature_and_selected_implementation(self):
+        condition = {'failure': 'IOErr', 'when': {'typevar': 'T', 'in': 'BoundedArithmetic'}}
+        for name, ret in RETURNS.items():
+            candidates = [('Float', '1.0,2.0', 'core.float.cmp'), ('Int', '1,2', 'core.int.cmp')]
+            if name == 'eq':
+                candidates.append(('String', '"a","b"', 'core.string.eq'))
+            for typ, args, builtin in candidates:
+                for managed in (False, True):
+                    failures = frozenset({FailureId.IOErr}) if managed else EMPTY_FAILURES
+                    source = (f'sig f() -> {ret} {{}} func f() {{ return {name}<{typ}>({args}) }} '
+                              f'var x: {ret} = f()')
+                    with self.subTest(name=name, typ=typ, managed=managed), signature_failure(
+                            condition, name), patch.dict(MANAGED_FAILURES, {builtin: failures}):
+                        if typ == 'Int' or managed:
+                            with self.assertRaisesRegex(TypecheckError, 'undeclared failures: IOErr'):
+                                checked(source)
+                            with patch.dict(BUILTINS, {builtin: Mock(side_effect=RaisedFailure(FailureId.IOErr))}):
+                                result = self.evaluate(source.replace('{}', '{ failure { IOErr } }'))
+                            self.assertIsNone(result.contract_violation)
+                            self.assertEqual([e.failure_id for e in result.failure_history], [FailureId.IOErr])
+                        else:
+                            checked(source)
+
+    def test_generic_implementation_collision(self):
+        condition = {'failure': 'IOErr', 'when': {'typevar': 'T', 'in': 'BoundedArithmetic'}}
+        for bound in ('Ord', 'Equatable'):
+            source = ('typegroup Candidates { Int, Float } '
+                      f'sig same<U>(U,U) -> Bool {{ require U guarantees {bound} require U in Candidates '
+                      'failure { IOErr when U in BoundedArithmetic } } '
+                      'func same(a: U,b: U) { return eq<U>(a,b) } ')
+            for typ in ('int', 'float'):
+                with self.subTest(bound=bound, typ=typ), signature_failure(condition, 'eq'), patch.dict(
+                        MANAGED_FAILURES, {f'core.{typ}.cmp': frozenset({FailureId.IOErr})}):
+                    if typ == 'int':
+                        checked(source)
+                        continue
+                    with self.assertRaisesRegex(TypecheckError, 'IOErr'):
+                        checked(source)
+                    source = source.replace('IOErr when U in BoundedArithmetic', 'IOErr')
+                    with patch.dict(BUILTINS, {'core.float.cmp': Mock(side_effect=RaisedFailure(FailureId.IOErr))}):
+                        result = self.evaluate(source + 'sigtype Saved() -> Bool { failure { IOErr } } '
+                                               'let t: Thunk<Saved> = thunk(same<Float>(1.0,2.0)) '
+                                               'var x: Bool = force(t) '
+                                               'resolve x { IOErr { x = eq<String>("a","a") } }')
+                    self.assertIsNone(result.contract_violation)
+                    self.assertEqual([e.failure_id for e in result.failure_history], [FailureId.IOErr])
+                    self.assertEqual(result.unresolved_events, ())
+                    self.assertIs(result.environment['x'].value, True)
+
+    def test_thunk_retains_selected_comparison_failure(self):
+        condition = {'failure': 'IOErr', 'when': {'typevar': 'T', 'in': 'BoundedArithmetic'}}
+        source = ('sigtype Saved() -> Bool {} '
+                  'let t: Thunk<Saved> = thunk(eq<Float>(1.0,2.0))')
+        with signature_failure(condition, 'eq'), patch.dict(
+                MANAGED_FAILURES, {'core.float.cmp': frozenset({FailureId.IOErr})}):
+            with self.assertRaisesRegex(TypecheckError, "Thunk expression exceeds failure contract 'Saved'"):
+                checked(source)
+            checked(source.replace('{}', '{ failure { IOErr } }'))
+
+    @unittest.expectedFailure
+    def test_generic_cmp_signature_only_for_ord_candidates(self):
+        # Issue 103: String dispatches directly to Equatable.eq.
+        with signature_failure('IOErr'):
+            checked('typegroup Candidates { Int, String } typegroup OnlyInt { Int } '
+                    'sig same<U>(U,U) -> Bool { require U guarantees Equatable require U in Candidates '
+                    'failure { IOErr when U in OnlyInt } } '
+                    'func same(a: U,b: U) { return eq<U>(a,b) }')
+
     def test_cmp_signature_only_failure(self):
         compare = Mock(side_effect=RaisedFailure(FailureId.IOErr))
-        with cmp_signature_failure('IOErr'), patch.dict(BUILTINS, {'core.int.cmp': compare}):
+        with signature_failure('IOErr'), patch.dict(BUILTINS, {'core.int.cmp': compare}):
             for name, result_type in RETURNS.items():
                 typ, args = {'lt': ('Float', '1.0,2.0'), 'balance': ('Int64', '1i64,2i64')}.get(
                     name, ('Int', '1,2'))
@@ -312,7 +380,7 @@ class ComparisonApiTests(unittest.TestCase):
     def test_conditional_cmp_signature_through_generic_thunk(self):
         condition = {'failure': 'IOErr', 'when': {'typevar': 'T', 'in': 'BoundedArithmetic'}}
         compare = Mock(side_effect=RaisedFailure(FailureId.IOErr))
-        with cmp_signature_failure(condition), patch.dict(BUILTINS, {'core.int.cmp': compare}):
+        with signature_failure(condition), patch.dict(BUILTINS, {'core.int.cmp': compare}):
             for bound in ('Ord', 'Equatable'):
                 source = (f'sig same<U>(U,U) -> Bool {{ require U guarantees {bound} '
                           'failure { IOErr when U in BoundedArithmetic } } '
@@ -346,7 +414,7 @@ class ComparisonApiTests(unittest.TestCase):
             ret = RETURNS[name]
             fallback = {'Bool': True, 'Ordering': ('Ordering', 'Flat'), 'Slope': ('Slope', 'Flat')}[ret]
             compare = Mock(side_effect=RaisedFailure(FailureId.IOErr))
-            with self.subTest(name=name), cmp_signature_failure(condition), patch.dict(
+            with self.subTest(name=name), signature_failure(condition), patch.dict(
                     BUILTINS, {'core.int.cmp': compare, 'test.fallback': lambda: fallback}):
                 source = (f'sig inner<U>(U,U) -> {ret} {{ require U guarantees Ord '
                           'failure { IOErr when U in BoundedArithmetic } } '
@@ -380,7 +448,7 @@ class ComparisonApiTests(unittest.TestCase):
         for name in ('balance', 'slope'):
             ret = RETURNS[name]
             flat = (ret, 'Flat')
-            with self.subTest(name=name), cmp_signature_failure('IOErr'), patch.dict(
+            with self.subTest(name=name), signature_failure('IOErr'), patch.dict(
                     BUILTINS, {'test.flat': lambda: flat}):
                 source = (f'sig flat() -> {ret} {{ builtin test.flat }} '
                           f'func {name}(a: T,b: T) {{ return flat() }} '
@@ -395,7 +463,7 @@ class ComparisonApiTests(unittest.TestCase):
                   'sig same<U>(U,U) -> Bool { require U guarantees Equatable require U in TextOnly } '
                   'func same(a: U,b: U) { return eq<U>(a,b) } '
                   'var x: Bool = same<String>("a","a")')
-        with cmp_signature_failure('IOErr'):
+        with signature_failure('IOErr'):
             self.assertIs(self.evaluate(source).environment['x'].value, True)
             with self.assertRaisesRegex(TypecheckError, 'undeclared failures: IOErr'):
                 checked(source.replace('require U in TextOnly', ''))

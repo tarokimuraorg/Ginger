@@ -112,9 +112,6 @@ def symbolic_effect_call(call: CallExpr, env: Dict[str, Binding], syms) -> Failu
     resolved = syms.resolved_calls[id(call)]
     callee_eff = substitute_contract(signature_contract(syms, call.callee),
                                      resolved.type_bindings, syms.typegroups)
-    # Conditional declarations are the caller-visible contract. Runtime impl
-    # validation remains separate. Include managed implementation failures not
-    # covered by conditional declarations, unioning matching impls for deferred calls.
     if call.callee not in syms.funcs:
         implementation_effect = builtin_failure_contract(
             EMPTY_FAILURES, resolved.implementation, direct_builtin=sig.builtin is not None)
@@ -130,6 +127,7 @@ def symbolic_effect_call(call: CallExpr, env: Dict[str, Binding], syms) -> Failu
                     f"unknown inherited method '{resolved.deferred_method}' "
                     f"in guarantee '{resolved.deferred_guarantee}'"
                 )
+            signature_effect = callee_eff
             for typ, guarantee, method in syms.impls:
                 if (guarantee != owner[0] or method != resolved.deferred_method
                         or resolved.deferred_guarantee not in syms.type_guarantees.get(typ, ())
@@ -137,18 +135,23 @@ def symbolic_effect_call(call: CallExpr, env: Dict[str, Binding], syms) -> Failu
                     continue
                 implementation, projection = syms.resolve_method(
                     typ, guarantee, method, resolved.comparison_projection)
-                implementation_effect |= builtin_failure_contract(EMPTY_FAILURES, implementation, direct_builtin=False)
+                candidate_contract = signature_effect
+                candidate_failures = builtin_failure_contract(EMPTY_FAILURES, implementation, direct_builtin=False)
                 if projection is not None:
                     cmp_effect = cmp_signature_contract(syms, resolved.parameter_types[0])
                     # Keep symbolic conditions for the caller, but only when
                     # this reachable Ord implementation can satisfy them.
                     reachable = frozenset(c for c in cmp_effect.conditional if typ in syms.typegroups[c.group_name])
-                    callee_eff = union_contracts(callee_eff, FailureContract(cmp_effect.unconditional, reachable))
+                    candidate_contract = union_contracts(candidate_contract, FailureContract(cmp_effect.unconditional, reachable))
+                # A symbolic clause covers a managed failure only for dispatch
+                # types on which that particular clause holds.
+                covered = {c.failure_id for c in candidate_contract.conditional
+                           if c.type_var == resolved.deferred_type_var and typ in syms.typegroups[c.group_name]}
+                callee_eff = union_contracts(callee_eff, candidate_contract)
+                implementation_effect |= candidate_failures - covered
         elif resolved.comparison_projection is not None:
             callee_eff = union_contracts(callee_eff, cmp_signature_contract(
                 syms, resolved.parameter_types[0]))
-        implementation_effect -= frozenset(
-            c.failure_id for c in syms.sig_conditional_failures[call.callee])
         callee_eff = union_contracts(callee_eff, FailureContract(implementation_effect))
 
     return union_contracts(callee_eff, *arg_effects)
@@ -754,6 +757,7 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
     implementation = None
     deferred_guarantee = None
     deferred_method = None
+    deferred_type_var = None
     deferred_requirements = ()
     comparison_projection = None
     if call.callee not in syms.funcs:
@@ -774,6 +778,7 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
                     if guarantee_method(syms.guarantees, requirement.guarantee_name, method):
                         deferred_guarantee = requirement.guarantee_name
                         deferred_method = method
+                        deferred_type_var = selected_type.name
                         # Match callee subjects after substitution and caller
                         # subjects in their own scope. Applied subjects do not
                         # establish a bound on their individual type arguments.
@@ -790,5 +795,5 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
             raise TypecheckError(f"no implementation for function '{sig.name}'")
     syms.resolved_calls[id(call)] = ResolvedCall(
         tmap, parameter_types, return_type, implementation, deferred_guarantee, deferred_method, comparison_projection, argument_order,
-        deferred_requirements)
+        deferred_requirements, deferred_type_var)
     return return_type
