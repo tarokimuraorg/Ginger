@@ -1,9 +1,9 @@
 """Limited static contracts; runtime boundaries continue to use FailureSet."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ginger.ast import TypeRef
-from ginger.type_identity import bind_type, type_identity_key
+from ginger.type_identity import TypeIdentityKey, bind_type, type_identity_key
 from .failure_spec import FailureId, FailureSet, EMPTY_FAILURES, union_failures
 from ginger.errors import TypecheckError
 
@@ -14,11 +14,25 @@ class ConditionalFailure:
     type_var: str | TypeRef
     group_name: str
 
+    def matches(self, key, typegroups):
+        return key in typegroups.get(self.group_name, ())
+
+
+@dataclass(frozen=True)
+class CandidateFailure:
+    """Inferred effect of the implementation selected for one dispatch type."""
+    failure_id: FailureId
+    type_var: str | TypeRef
+    concrete_type: TypeIdentityKey
+
+    def matches(self, key, typegroups):
+        return key == self.concrete_type
+
 
 @dataclass(frozen=True)
 class FailureContract:
     unconditional: FailureSet = EMPTY_FAILURES
-    conditional: frozenset[ConditionalFailure] = frozenset()
+    conditional: frozenset[ConditionalFailure | CandidateFailure] = frozenset()
 
     def potential_failures(self) -> FailureSet:
         return union_failures(self.unconditional, (c.failure_id for c in self.conditional))
@@ -49,18 +63,25 @@ def substitute_contract(contract: FailureContract, bindings, typegroups) -> Fail
         if typ is None:
             raise TypecheckError(f"cannot determine type variable '{clause.type_var}' in failure condition")
         if typ.symbolic:
-            conditional.add(ConditionalFailure(clause.failure_id, typ.name, clause.group_name))
+            conditional.add(replace(clause, type_var=typ.name))
         elif contains_variable(typ):
-            conditional.add(ConditionalFailure(clause.failure_id, typ, clause.group_name))
-        elif type_identity_key(typ) in typegroups.get(clause.group_name, set()):
+            conditional.add(replace(clause, type_var=typ))
+        elif clause.matches(type_identity_key(typ), typegroups):
             unconditional.add(clause.failure_id)
     return union_contracts(FailureContract(frozenset(unconditional), frozenset(conditional)))
 
 
-def uncovered_contract(inferred: FailureContract, declared: FailureContract) -> FailureContract:
-    """Only identical clauses or an unconditional FailureId cover a condition."""
+def uncovered_contract(inferred: FailureContract, declared: FailureContract, typegroups) -> FailureContract:
+    def covered(clause):
+        if clause.failure_id in declared.unconditional or clause in declared.conditional:
+            return True
+        return isinstance(clause, CandidateFailure) and any(
+            other.failure_id == clause.failure_id and other.type_var == clause.type_var
+            and other.matches(clause.concrete_type, typegroups) for other in declared.conditional
+        )
+
     return FailureContract(
         inferred.unconditional - declared.unconditional,
         frozenset(c for c in inferred.conditional
-                  if c.failure_id not in declared.unconditional and c not in declared.conditional),
+                  if not covered(c)),
     )

@@ -10,7 +10,7 @@ from .symbols_builder import (build_symbols, thunk_result, normalize_types, Reso
                               _same_type, signature_contract, cmp_signature_contract, guarantee_satisfies, guarantee_method)
 from ginger.core.failure_spec import FailureId, FailureSet, EMPTY_FAILURES
 from ginger.core.failure_contract import (
-    FailureContract, substitute_contract, union_contracts, uncovered_contract,
+    CandidateFailure, FailureContract, substitute_contract, union_contracts, uncovered_contract,
 )
 from .diagnostics import Diagnostics
 
@@ -78,6 +78,13 @@ def satisfies_effect_requirements(typ, requirements, syms):
     return True
 
 
+def type_from_identity(key):
+    if isinstance(key, str):
+        return TypeRef(key)
+    name, args = key
+    return TypeRef(name, tuple(type_from_identity(arg) for arg in args))
+
+
 def symbolic_effect_call(call: CallExpr, env: Dict[str, Binding], syms) -> FailureContract:
 
     if call.callee not in syms.sigs:
@@ -135,8 +142,16 @@ def symbolic_effect_call(call: CallExpr, env: Dict[str, Binding], syms) -> Failu
                     continue
                 implementation, projection = syms.resolve_method(
                     typ, guarantee, method, resolved.comparison_projection)
-                candidate_contract = signature_effect
                 candidate_failures = builtin_failure_contract(EMPTY_FAILURES, implementation, direct_builtin=False)
+                if owner[0] == "Equatable" and method == "eq":
+                    if projection is not None:
+                        cmp_effect = cmp_signature_contract(syms, type_from_identity(typ))
+                        candidate_failures |= cmp_effect.concrete_failures()
+                    clauses = frozenset(CandidateFailure(fid, resolved.deferred_type_var, typ)
+                                        for fid in candidate_failures)
+                    callee_eff = union_contracts(callee_eff, FailureContract(conditional=clauses))
+                    continue
+                candidate_contract = signature_effect
                 if projection is not None:
                     cmp_effect = cmp_signature_contract(syms, resolved.parameter_types[0])
                     # Keep symbolic conditions for the caller, but only when
@@ -456,12 +471,14 @@ def typecheck_func_failures(syms) -> None:
         env = {p.name: Binding(ty=p.typ, mutable=False) for p in func.params}
         inferred_failures = analyze_local_statements(func.body.stmts, env, syms)
         declared_failures = signature_contract(syms, fname)
-        missing = uncovered_contract(inferred_failures, declared_failures)
+        missing = uncovered_contract(inferred_failures, declared_failures, syms.typegroups)
         if missing.potential_failures():
             def describe(contract):
                 names = [f.value for f in contract.unconditional]
                 names += [f"{c.failure_id.value} when {c.type_var} in {c.group_name}"
-                          for c in contract.conditional]
+                          for c in contract.conditional if not isinstance(c, CandidateFailure)]
+                names += [f"{c.failure_id.value} when {c.type_var} is {c.concrete_type}"
+                          for c in contract.conditional if isinstance(c, CandidateFailure)]
                 return ", ".join(sorted(names)) or "Never"
             names = describe(missing)
             declared = describe(declared_failures)
@@ -635,7 +652,7 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
         if not same_type(result, result_type):
             raise TypecheckError(f"Thunk result type mismatch: expected {result_type}, got {result}")
         effect = symbolic_effect_expr(arg_expr, env, syms)
-        if uncovered_contract(effect, latent_contract(expected)).potential_failures():
+        if uncovered_contract(effect, latent_contract(expected), syms.typegroups).potential_failures():
             raise TypecheckError(f"type mismatch: Thunk expression exceeds failure contract '{expected.sigtype_name}'")
         return expected
 

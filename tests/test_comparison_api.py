@@ -350,14 +350,73 @@ class ComparisonApiTests(unittest.TestCase):
                 checked(source)
             checked(source.replace('{}', '{ failure { IOErr } }'))
 
-    @unittest.expectedFailure
     def test_generic_cmp_signature_only_for_ord_candidates(self):
-        # Issue 103: String dispatches directly to Equatable.eq.
+        source = ('typegroup Candidates { Int, String } typegroup Covered { Int } '
+                  'sig same<U>(U,U) -> Bool { require U guarantees Equatable require U in Candidates '
+                  'failure { IOErr when U in Covered } } func same(a: U,b: U) { return eq<U>(a,b) }')
         with signature_failure('IOErr'):
-            checked('typegroup Candidates { Int, String } typegroup OnlyInt { Int } '
-                    'sig same<U>(U,U) -> Bool { require U guarantees Equatable require U in Candidates '
-                    'failure { IOErr when U in OnlyInt } } '
-                    'func same(a: U,b: U) { return eq<U>(a,b) }')
+            checked(source)
+            with self.assertRaisesRegex(TypecheckError, 'IOErr'):
+                checked(source.replace('Covered { Int }', 'Covered { String }'))
+            checked(source.replace('Candidates { Int, String }', 'Candidates { String }')
+                    .replace('IOErr when U in Covered', 'Never'))
+            for candidates in ('Int, Float', 'Int, Float, String'):
+                program = source.replace('Candidates { Int, String }', f'Candidates {{ {candidates} }}')
+                with self.subTest(candidates=candidates):
+                    with self.assertRaisesRegex(TypecheckError, 'IOErr'):
+                        checked(program)
+                    checked(program.replace('Covered { Int }', 'Covered { Int, Float }'))
+
+    def test_equality_implementation_failures_by_candidate(self):
+        source = ('typegroup Candidates { Int, Float, String } typegroup Integers { Int } '
+                  'typegroup Floats { Float } typegroup Numbers { Int, Float } '
+                  'sig same<U>(U,U) -> Bool { require U guarantees Equatable require U in Candidates '
+                  'failure { IOErr when U in Integers, TimeErr when U in Floats } } '
+                  'func same(a: U,b: U) { return eq<U>(a,b) }')
+        for float_failure in (FailureId.TimeErr, FailureId.IOErr):
+            with self.subTest(float_failure=float_failure), patch.dict(MANAGED_FAILURES, {
+                'core.int.cmp': frozenset({FailureId.IOErr}),
+                'core.float.cmp': frozenset({float_failure}),
+            }):
+                program = source.replace('TimeErr when', float_failure.value + ' when')
+                checked(program)
+                with self.assertRaisesRegex(TypecheckError, float_failure.value):
+                    checked(program.replace(', ' + float_failure.value + ' when U in Floats', ''))
+                if float_failure == FailureId.IOErr:
+                    checked(program.replace('IOErr when U in Integers, IOErr when U in Floats',
+                                            'IOErr when U in Numbers'))
+
+    def test_candidate_failures_through_generic_thunk_and_relay(self):
+        source = ('typegroup Candidates { Int, String } typegroup OnlyInt { Int } typegroup Strings { String } '
+                  'sigtype Saved<T>() -> Bool { failure { IOErr when T in OnlyInt } } '
+                  'sig same<U>(U,U) -> Bool { require U guarantees Equatable require U in Candidates '
+                  'failure { IOErr when U in OnlyInt } } func same(a: U,b: U) { '
+                  'return eq<U>(a,b) } '
+                  'sig outer<V>(V,V) -> Bool { require V guarantees Equatable require V in Candidates '
+                  'failure { IOErr when V in OnlyInt } } func outer(a: V,b: V) { return same<V>(a,b) } ')
+        compare = Mock(side_effect=RaisedFailure(FailureId.IOErr))
+        with signature_failure('IOErr'), patch.dict(BUILTINS, {'core.int.cmp': compare}):
+            thunk_body = ('let nested: Thunk<Saved<String>> = thunk(eq<U>(a,b)) '
+                          'return force(nested)')
+            with self.assertRaisesRegex(TypecheckError, 'Thunk expression exceeds failure contract'):
+                checked(source.replace('return eq<U>(a,b)', thunk_body))
+            checked(source.replace('return eq<U>(a,b)', thunk_body)
+                    .replace('Candidates { Int, String }', 'Candidates { String }'))
+            with self.assertRaisesRegex(TypecheckError, 'undeclared failures: IOErr'):
+                checked(source.replace('V in OnlyInt', 'V in Strings'))
+            saved = source + 'let t: Thunk<Saved<Int>> = thunk(outer<Int>(1,2)) '
+            self.evaluate(saved)
+            compare.assert_not_called()
+            result = self.evaluate(saved + 'var x: Bool = force(t) '
+                                   'resolve x { IOErr { x = eq<String>("a","a") } } '
+                                   'var y: Bool = outer<String>("a","b")')
+            compare.assert_called_once()
+            self.assertIsNone(result.contract_violation)
+            self.assertIsNone(result.value_contract_violation)
+            self.assertEqual([e.failure_id for e in result.failure_history], [FailureId.IOErr])
+            self.assertEqual(result.unresolved_events, ())
+            self.assertIs(result.environment['x'].value, True)
+            self.assertIs(result.environment['y'].value, False)
 
     def test_cmp_signature_only_failure(self):
         compare = Mock(side_effect=RaisedFailure(FailureId.IOErr))
