@@ -5,7 +5,7 @@ from unittest.mock import patch
 from test_failure_contract import checked, output
 from ginger.ast import VarDecl, AssignStmt, CallExpr, TypeRef
 from ginger.diagnostics import Diagnostics
-from ginger.errors import EvalError, TypecheckError
+from ginger.errors import TypecheckError
 from ginger.eval import eval_program, eval_block
 from ginger.numeric import INT_MAX
 from ginger.parser import parse
@@ -168,8 +168,8 @@ class FunctionLocalTests(unittest.TestCase):
                 environments.append(env)
                 return eval_block(block, env, syms, outer)
             with patch('ginger.eval.eval_block', side_effect=observe):
-                with self.assertRaisesRegex(EvalError, "uninitialized binding 'y'"):
-                    eval_program(program)
+                result = eval_program(program)
+                self.assertEqual(result.environment["result"].cause_event_id, 1)
             self.assertIsInstance(environments[0]['y'], UninitializedBinding)
 
     def test_return_context_is_not_reintroduced(self):

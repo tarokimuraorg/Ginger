@@ -87,3 +87,91 @@ class ResolveNoValueTests(unittest.TestCase):
         """
         with self.assertRaisesRegex(TypecheckError, "undeclared failures: DivideByZero;"):
             compile(source)
+
+    def test_final_binding_controls_recovery(self):
+        unresolved, resolved = FailureStatus.UNRESOLVED, FailureStatus.RESOLVED
+        nested = "resolve x { IntegerOverflow { x = 1 } }"
+        for handler, guaranteed, final_if_failed in (
+            ("", False, unresolved),
+            ("x = 0", True, resolved),
+            ("x = 0 x = 1", True, resolved),
+            ("x = 0 x = p", False, unresolved),
+            ("x = p x = 0", True, resolved),
+            ("x = p", False, unresolved),
+            ("x = 0 var copy: Int = p x = copy", False, unresolved),
+            ("x = p var other: Int = 1", False, unresolved),
+            ("x = 1 var other: Int = p", True, resolved),
+            (nested + " x = x", True, resolved),
+            (nested + " x = p", False, unresolved),
+        ):
+            with self.subTest(handler=handler):
+                declaration = "" if guaranteed else "failure {IntegerOverflow}"
+                if not guaranteed:
+                    with self.assertRaisesRegex(TypecheckError, "undeclared failures: IntegerOverflow"):
+                        compile(self.program(handler))
+                for arg, expected in (
+                    (self.overflow, [unresolved, final_if_failed]),
+                    ("7", [resolved if handler else unresolved]),
+                ):
+                    result = run(self.program(handler, declared=declaration, argument=arg))
+                    self.assertIsNone(result.contract_violation)
+                    self.assertIsNone(result.value_contract_violation)
+                    self.assertEqual([e.status for e in result.failure_history], expected)
+                    self.assertEqual(result.environment["y"].value, 0)
+
+    def test_final_force_of_captured_parameter(self):
+        for argument, expected in (
+            ("8", [FailureStatus.RESOLVED]),
+            (self.overflow, [FailureStatus.UNRESOLVED] * 2),
+        ):
+            source = "sigtype Deferred() -> Int {} " + self.program(
+                "x = 0 x = force(t)", declared="failure {IntegerOverflow}",
+                locals="let t: Thunk<Deferred> = thunk(p)", argument=argument)
+            result = run(source)
+            self.assertEqual([e.status for e in result.failure_history], expected)
+            self.assertEqual(result.environment["y"].value, 0)
+
+    def test_handler_for_propagated_cause_can_raise_a_fresh_failure(self):
+        body = """
+            func f(p: Int) {
+                var x: Int = p
+                resolve x { IntegerOverflow { var other: Int = add<Int>(9007199254740991, 1) } }
+                return 0
+            }
+            var y: Int = f(add<Int>(9007199254740991, 1))
+        """
+        with self.assertRaisesRegex(TypecheckError, "undeclared failures: IntegerOverflow"):
+            compile("sig f(Int) -> Int {} " + body)
+        result = run("sig f(Int) -> Int {failure {IntegerOverflow}} " + body)
+        original, child = result.unresolved_events
+        self.assertEqual(child.caused_by, original.event_id)
+        self.assertEqual(result.environment["y"].value, 0)
+
+    def test_undefined_replacement(self):
+        with self.assertRaisesRegex(TypecheckError, "unknown identifier 'missing'"):
+            compile(self.program("x = 0 x = missing", declared="failure {IntegerOverflow}"))
+
+    def test_alternative_handlers_keep_their_own_final_value(self):
+        source = """
+            sig f(Float,Float) -> Float { failure {FloatOverflow,FloatUnderflow} }
+            func f(d: Float, p: Float) {
+                var x: Float = div(1e308, d)
+                resolve x {
+                    DivideByZero { x = p x = 1.0 }
+                    FloatOverflow { x = 1.0 x = p }
+                }
+                return x
+            }
+        """
+        for divisor, expected in (("0.0", FailureStatus.RESOLVED),
+                                  ("1e-308", FailureStatus.UNRESOLVED)):
+            with self.subTest(divisor=divisor):
+                result = run(source + f"var y: Float = f({divisor}, div(1.0, 0.0))")
+                caller, internal = result.failure_history
+                self.assertEqual(caller.status, FailureStatus.UNRESOLVED)
+                self.assertEqual(internal.status, expected)
+                self.assertIsNone(result.contract_violation)
+                if expected is FailureStatus.RESOLVED:
+                    self.assertEqual(result.environment["y"].value, 1.0)
+                else:
+                    self.assertEqual(result.environment["y"].cause_event_id, caller.event_id)

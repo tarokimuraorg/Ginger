@@ -293,7 +293,7 @@ Phase 3C では custom builtin の `Thunk<SigTypeName>` return を後述の hand
 
 Phase 3A では runtime value contract を producer / consumer 双方で検証します。共通の `prepare_typed_value` は source TypeRef の検証 → widening → target TypeRef の検証を行います。`Int -> Float` / `Int -> Int64` の変換規則は変更せず、範囲外 Int や Bool-as-Int が変換により正常値になる前に停止します。`numeric.widen_value` は pure conversion helper のままです。
 
-checked identifier は expression の静的 TypeRef で読み出しを検証します。builtin / custom builtin / user function は全 argument の準備後にだけ実行し、parameter Cell に不正値を保存しません。引数式の評価順は従来どおり左から右です。user function の正常 return、typed Cell の初期化・再代入・resolve recovery も同じ preparation を通します。resolve は保存成功後に回復を確定し、違反時は既存 failure history を保持します。UninitializedBinding は従来どおり read 時の EvalError、真の NoValue は ordinary value validation の対象外です。
+checked identifier は expression の静的 TypeRef で読み出しを検証します。builtin / custom builtin / user function は全 argument の準備後にだけ実行し、parameter Cell に不正値を保存しません。引数式の評価順は従来どおり左から右です。user function の正常 return、typed Cell の初期化・再代入・resolve recovery も同じ preparation を通します。resolve は保存成功後に回復を確定し、違反時は既存 failure history を保持します。UninitializedBinding の read は原因 event ID を持つ NoValue、真の NoValue は ordinary value validation の対象外です。
 
 期待型は型検査が記録した expression / assignment target、resolved parameter / return、宣言の TypeRef を正本にします。generic は retained call frame の bindings で具体化し、Python 値・implementation ID・`Cell.typ` metadata から型を推測しません。NaN / ±inf などは print の出力、comparison / arithmetic の実行、custom consumer implementation の呼び出しより前に停止します。consumer 違反も FailureEvent を作らず resolve 不可の fatal `ValueContractViolation` です。既存の immutable snapshot と reason を使い、boundary は `value_read` / `call_argument` / `binding_write` / `function_return` / `force_argument` で区別します。
 
@@ -817,16 +817,16 @@ resolve x {
 print<Float>(x)
 ```
 
-この例は警告なしで `0.0` を出力します。initializer が値を生成できないと、x は型・可変性・原因 event ID を持つ `UninitializedBinding` になります。`resolve x` はその原因 `FailureEvent` の FailureId に一致する handler を実行し、handler 内で x への write が成功した場合だけ元 event を resolved にします。
+この例は警告なしで `0.0` を出力します。initializer が値を生成できないと、x は型・可変性・原因 event ID を持つ `UninitializedBinding` になります。`resolve x` はその原因 `FailureEvent` の FailureId に一致する handler を実行し、handler が正常終了した時点で x が正常値を持つ場合だけ元 event を resolved にします。
 
-resolve の静的資格は対象 binding に対する最新の write（initializer または assignment）から宣言・推論した failure 集合で検査します。通常の再代入はこの集合を置き換え、他 binding への write や式文は変更しません。handler は条件付き実行なので、後続 resolve では未実行経路と各 handler の最後の write の集合を合算します。同一 resolve 内の重複 FailureId、未知名、Never、failureset 名は拒否します。最新 write の failure 集合が空でなければ、集合外の FailureId も拒否します。対象は宣言済みの var に限ります。最新 write の failure 集合が空の場合は、既知の個別 FailureId を指定できます。宣言と各ハンドラの型は検査しますが、この経路は実行されず、failure 契約や未処理警告にも加算されません。
+resolve の静的資格は対象 binding に対する最新の write（initializer または assignment）から宣言・推論した failure 集合で検査します。通常の再代入はこの集合を置き換え、他 binding への write や式文は変更しません。handler は条件付き実行なので、後続 resolve では未実行経路と各 handler の最後の write の集合を合算します。同一 resolve 内の重複 FailureId、未知名、Never、failureset 名は拒否します。最新 write の failure 集合が空でなければ、集合外の FailureId も拒否します。対象は宣言済みの var に限ります。最新 write の failure 集合が空の場合は、既知の個別 FailureId を指定できます。宣言と各ハンドラの型を検査します。最新 write 自体に failure がなくても、代入元の NoValue が伝播した場合はハンドラが実行され得ます。
 
 - `resolve x` は、変数 x の最新の失敗に対応するハンドラを一つだけ実行します。ブロックの先頭に共通の `let`・`var` 宣言を書けます。共通変数はすべてのハンドラから参照でき、各ハンドラ自身の宣言は兄弟ハンドラには見えません。いずれも resolve 文の外には出ません。同名の再宣言は禁止です。
 - ハンドラは外部変数を参照でき、外部変数への直接代入は回復対象の x に限ります。共通またはハンドラ固有の var は再代入でき、let は再代入できません。ハンドラ内の resolve 文でローカル var の failure を明示的に回復できます。ネストしても外側の書き込み制限が適用されます。文のハンドラ内の return は禁止です。
 - x に未解決の直接原因があり、その種類に対応するハンドラがある場合だけ、共通宣言を記述順に初期化してから選択済みのハンドラを実行します。初期化時の failure は独立したイベントとして記録され、`caused_by` は x の元イベントを指します。ハンドラの再選択は行いません。失敗した変数の読み出しには通常の未初期化規則が適用されます。
-- latest write が success なら no-op です。過去の正常値が残っていても latest write が failed なら handler を実行できます。他の unresolved event を検索しません。原因 FailureId に一致する handler がない場合も何もしません。
-- handler が `print<Int>(1)` などを正常に終えても、target への write が成功しなければ元 event は unresolved のままです。過去の正常値は保持され、その値を読む処理も継続できます。成功値が一度もなければ UninitializedBinding のままで、後続 read は fatal です。
-- handler の target への代入が新しい宣言済み failure で失敗し、回復できなければ元 event と新 event は両方 unresolved です。既存値は保持し、新しい失敗代入が latest write になります。新 event の `caused_by` は元 event ID になります。元 event を handler の実行だけで resolved にはしません。
+- latest write が success なら no-op です。latest write が failed なら handler を実行できます。他の unresolved event を検索しません。原因 FailureId に一致する handler がない場合も何もしません。
+- handler が `print<Int>(1)` などを正常に終えても、target への write が成功しなければ元 event は unresolved のままです。途中で正常値を書き込んでも、最後に NoValue を代入すれば元 event は unresolved のままです。
+- handler の target への代入が新しい宣言済み failure で失敗し、回復できなければ元 event と新 event は両方 unresolved です。新しい失敗代入が latest write になり、対象 binding は NoValue を伝播します。新 event の `caused_by` は元 event ID になります。元 event を handler の実行だけで resolved にはしません。
 - 成功時も event を削除せず、`ExecutionResult.failure_history` に resolved として保持します。`unresolved_events` は status に基づいて除外します。
 - FailureContractViolation、EvalError、Python 内部例外は resolve の対象外で、従来どおり fatal です。
 
@@ -868,7 +868,7 @@ Phase 3 時点の未宣言 RaisedFailure の再送出は、Phase 7 で FailureCo
 
 ## statement 単位の継続（Phase 4）
 
-宣言済み builtin failure は `FailureEvent + NoValue` として式の親へ返します。引数は左から右に評価します。builtin・guarantee 経由の演算では、NoValue に達したら残りの引数と呼び出し先を実行しません。ユーザー定義関数では後続引数も評価し、失敗した引数を具体化済みの仮引数型・原因 event ID を持つ `UninitializedBinding` として束縛して、本体を実行します。未使用なら正常に戻れますが、読み出すと既存の `EvalError` で停止します。引数評価中の失敗済み変数の読み出しも致命的停止のままです。正常値の型検証・generic の静的型検査は維持し、未使用引数のイベントも未解決記録に残します。値を必要とする builtin は NoValue を伝播し、文を未完遂にして次の独立した文へ進みます。実行済みの副作用は取り消しません。
+宣言済み builtin failure は `FailureEvent + NoValue` として式の親へ返します。引数は左から右に評価します。builtin・guarantee 経由の演算では、NoValue に達したら残りの引数と呼び出し先を実行しません。ユーザー定義関数では後続引数も評価し、失敗した引数を具体化済みの仮引数型・原因 event ID を持つ `UninitializedBinding` として束縛して、本体を実行します。失敗した引数の読み出しは、その原因 event ID とともに NoValue を伝播します。正常値の型検証・generic の静的型検査は維持し、未使用引数のイベントも未解決記録に残します。値を必要とする builtin は NoValue を伝播し、文を未完遂にして次の独立した文へ進みます。実行済みの副作用は取り消しません。
 
 ```ginger
 print<Float>(div(1.0, 0.0))
@@ -877,7 +877,7 @@ print<Int>(3)
 
 この例は静的警告に続いて `3` を出力します。最初の print は呼び出されず、DivideByZero のイベントは unresolved のまま残ります。同じ failure の再発は別イベントです。`RuntimeContext.incomplete_statements` で root call ID、scope、文の index / 種類、原因 event ID を内部的に確認できます。index は program items または関数 body 内の0始まりで、source locationではありません。
 
-初期化失敗には `UninitializedBinding` を使用します。型・可変性・原因 event ID のみを保持し、None・0・NoValue を変数の値として保存しません。初期化 failure 自体では停止せず、独立した statement の実行を継続します。ただし後続処理が未初期化 binding の値を要求すると、識別子の読み出し境界で fatal な `EvalError` により runtime を停止します。未宣言変数とは区別した診断に binding 名と原因 event ID を含めます。未初期化状態を NoValue として依存先へ伝播せず、新しい binding も FailureEvent も作成しません。元イベントの履歴・status と未初期化 binding は停止時点まで保持します。この停止は resolve の対象でも FailureContractViolation でもありません。未初期化 var は後の正常代入で回復できます。再代入失敗も原因 event ID を保持する `UninitializedBinding` に置き換え、以前の正常値は読み出せません。トップレベル・関数ローカルとも、旧値を読み出さない正常な再代入で回復できます。通常の再代入で回復しても、過去の未解決 failure イベントは解決・削除しません。未宣言変数・型エラー・未宣言 RaisedFailure・Python 内部例外などの致命的エラーでは継続しません。
+初期化失敗には `UninitializedBinding` を使用します。型・可変性・原因 event ID のみを保持し、None・0・NoValue を変数の値として保存しません。初期化 failure 自体では停止せず、独立した statement の実行を継続します。定義済み binding の読み出しは既存の原因 event ID とともに NoValue を依存先へ伝播します。未定義の識別子は型検査で拒否します。未初期化 var は後の正常代入で回復できます。再代入失敗も原因 event ID を保持する `UninitializedBinding` に置き換え、以前の正常値は読み出せません。トップレベル・関数ローカルとも、旧値を読み出さない正常な再代入で回復できます。通常の再代入で回復しても、過去の未解決 failure イベントは解決・削除しません。未宣言変数・型エラー・未宣言 RaisedFailure・Python 内部例外などの致命的エラーでは継続しません。
 
 関数本体の通常文でもNoValueなら次の独立文へ継続します。Phase 5以降は関数ごとのpendingを保持し、正常値・正常Unitと未解決failureが共存できます。明示returnなしで本体末尾へ到達した場合は、途中に未完遂文があっても正常Unitです。return式がNoValueなら関数を終了し、caller側で継続します。
 
@@ -950,19 +950,19 @@ resolve x {
 print<Float>(x)
 ```
 
-出力は `0.0` です（静的には未指定の FloatOverflow / FloatUnderflow の警告が残ります）。失敗した再代入の直後は UninitializedBinding、latest write は failed です。独立した文は継続できますが、x の読み出しは停止します。handler の正常代入で current value は 0.0、latest write は success になり、元の DivideByZero event だけが resolved になります。
+出力は `0.0` です（静的には未指定の FloatOverflow / FloatUnderflow の警告が残ります）。失敗した再代入の直後は UninitializedBinding、latest write は failed です。独立した文は継続し、x の読み出しは NoValue を伝播します。handler の正常代入で current value は 0.0、latest write は success になり、元の DivideByZero event だけが resolved になります。
 
 ```text
 initializer / assignment が NoValue
 → 原因 event ID を保持する UninitializedBinding に更新
 → latest write に直接原因 event ID を記録
 → resolve binding が matching handler を実行
-→ handler 内の target write 成功で元 event を resolved に更新
+→ handler 正常終了時に target が正常値を保持していれば元 event を resolved に更新
 ```
 
-metadata は RuntimeContext の `(call ID, binding name)` ごとの不変な BindingWrite レコードに保持します。Cell は frozen のままで、ThunkValue / ThunkHandle は変更しません。成功 write は原因 ID を空にし、成功 write 数を増加させます。resolve はこの数の変化で新たな回復を判定するため、既存値だけで元 event を resolved にしません。handler 内で回復後に再び代入が失敗した場合は、元 event は resolved、新 event は unresolved、latest write は新しい失敗です。
+metadata は RuntimeContext の `(call ID, binding name)` ごとの不変な BindingWrite レコードに保持します。Cell は frozen のままで、ThunkValue / ThunkHandle は変更しません。成功 write は原因 ID を空にし、成功 write 数を増加させます。回復判定には handler 終了時の binding を使います。途中の正常代入に続く最後の代入が失敗した場合、元 event と新 event はともに unresolved です。
 
-`UninitializedBinding.related_event_ids` は診断用として維持します。値を要求する builtin の引数の NoValue は後続評価を止め、失敗した return は関数を終了するため、失敗 write の最新の関連 event ID が直接原因です。正常値と pending が共存した earlier event は回復しません。`calculate(mul<Float>(1e308, 1e308), 1)` では calculate 本体を実行します。失敗した仮引数を読むと致命的停止し、呼び出し元の resolve には到達しません。仮引数を使わず正常値を返した場合は successful write となり、その binding の resolve では引数由来の未解決イベントを回復しません。
+`UninitializedBinding.related_event_ids` は診断用として維持します。値を要求する builtin の引数の NoValue は後続評価を止め、失敗した return は関数を終了するため、失敗 write の最新の関連 event ID が直接原因です。正常値と pending が共存した earlier event は回復しません。`calculate(mul<Float>(1e308, 1e308), 1)` では calculate 本体を実行します。失敗した仮引数を返すと、呼び出し元でその原因を resolve できます。仮引数を使わず正常値を返した場合は successful write となり、その binding の resolve では引数由来の未解決イベントを回復しません。
 
 `x = bad1()` の後に `x = bad2()` があれば、resolve x が見るのは bad2 の失敗だけです。同じ FailureId でも event ID で区別し、bad1 の event は unresolved history に残します。さらに `x = 123.0` が成功すれば latest write は success となり、古い失敗は回復対象になりません。その literal write に failure はないため、対応する handler は静的にも拒否されます。静的 failure がある write が runtime で成功した場合は、resolve は合法ですが no-op です。
 
@@ -1179,7 +1179,7 @@ Phase 9でreturnの既存終了規則を確定し、Thunk/forceの潜在契約�
 
 `return expr` に到達すると、Value/NoValueにかかわらず現在の関数を終了します。NoValueでも後続文や第二returnは実行せず、静的解析のreturn以降到達不能という規則を維持します。NoValueは原因event IDとともにcallerへ返り、callerの依存statementを未完遂にした後、次の独立statementで継続します。正常値・Unit・NoValue を caller へ返す前には関数の failure 契約を検証します。評価途中の EvalError や Python 内部例外ではこの検証へ進まず、元の例外を送出します。
 
-正常値とpending failureは共存し、正常Unit `Value(None)` とNoValueは別です。未初期化bindingの値を別変数のinitializer・print・returnなどが要求すると EvalError で停止します。原因event IDはbindingに保持しますが、NoValueとして伝播せず、新eventも生成しません。
+正常値とpending failureは共存し、正常Unit `Value(None)` とNoValueは別です。定義済みの未初期化bindingをinitializer・print・returnで読むと、既存の原因event IDとともにNoValueが伝播します。
 
 Thunkは非memoizedです。作成時には式を実行せず、FailureEventも生成しません。作成時のlexical environmentと、sigtype に宣言された潜在failure契約を保持します。forceごとに再評価するため、実際に同じfailureが再発すれば別eventになります。既存の環境capture方式は変更していません。
 
@@ -1247,7 +1247,7 @@ print<Float>(x) // 8.0
 | return 式が failure | NoValue | unresolved |
 | 対応ハンドラなし | NoValue | unresolved |
 
-各式ハンドラは自身の `return` が必須で、省略すると型検査エラーです。対応するハンドラがない場合や return 式が失敗した場合は従来どおり NoValue が伝播します。NoValue を再代入すると var は失敗状態になり、独立した後続文は継続します。その var の読み出しは原因イベント ID 付きで致命的停止します。ハンドラ内の新イベントは独立に記録し、`caused_by` で元イベントを参照します。代替値生成に失敗した場合も両方の履歴と関連 ID を保持します。正常な代替値を返せても、ハンドラ内の別の failure は未解決のまま残ります。
+各式ハンドラは自身の `return` が必須で、省略すると型検査エラーです。対応するハンドラがない場合や return 式が失敗した場合は従来どおり NoValue が伝播します。NoValue を再代入すると var は失敗状態になり、独立した後続文は継続します。その var の読み出しは原因イベント ID 付きの NoValue を返します。ハンドラ内の新イベントは独立に記録し、`caused_by` で元イベントを参照します。代替値生成に失敗した場合も両方の履歴と関連 ID を保持します。正常な代替値を返せても、ハンドラ内の別の failure は未解決のまま残ります。
 
 代替値の型は元の式の型と整合する必要があります。既存の widening は利用できますが、新しい暗黙変換はありません。型違反や致命的な読み出し停止は通常の failure として捕捉しません。
 

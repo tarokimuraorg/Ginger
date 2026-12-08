@@ -1,5 +1,5 @@
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, Optional, Sequence
 from .errors import TypecheckError
 from .type_identity import bind_type, type_identity_key
@@ -400,21 +400,22 @@ def analyze_local_statements(statements, env, syms, check=None, *, preserve_occu
             local, writes, values = scope.copy(), latest.copy(), sources.copy()
             for decl in st.declarations:
                 statement(decl, local, writes, values, forbidden, start)
-            nested_recovery = False
             if handler is not None:
                 # This fact belongs only to this alternative. A later target
                 # write changes the effect index, even for the same FailureId.
                 cause = (st.target, incoming, handler.failure_name)
                 for child in handler.body.stmts:
-                    before = writes[st.target]
                     recovered = statement(child, local, writes, values, forbidden, start, cause)
-                    if writes[st.target] != before:
-                        nested_recovery = bool(recovered)
+                    if recovered:
+                        local[st.target] = replace(local[st.target], guaranteed_value=True)
                     if check and isinstance(child, ExprStmt) and diagnostics is None:
                         typ = syms.expression_types[id(child.expr)]
                         if not same_type(typ, TypeRef("Unit")):
                             raise TypecheckError(f"only Unit expression are allowed as statements, got '{typ}'")
-            if handler is None or not scope[st.target].latest_write_failures:
+            # A write with no fresh effects can still propagate NoValue.
+            # Diagnostics retain their existing latest-write coverage rule.
+            if (handler is None or binding.guaranteed_value
+                    or (diagnostics is not None and not binding.latest_write_failures)):
                 del effects[start:]
                 del independent[start:]
                 del origins[start:]
@@ -431,10 +432,10 @@ def analyze_local_statements(statements, env, syms, check=None, *, preserve_occu
             direct_recovery = (writes[st.target] != incoming
                                and (local[st.target].guaranteed_value or uses_required_input))
             if (diagnostics is None and not preserve_occurrences and len(incoming) == 1
-                    and (direct_recovery or nested_recovery)):
+                    and direct_recovery):
                 # Report a guaranteed recovery to the enclosing handler; only
                 # the owner of the original effect may actually subtract it.
-                if selected == cause:
+                if selected == cause and local[st.target].guaranteed_value:
                     recovers_selected = True
                 index, = incoming
                 # A nested handler cannot discharge an earlier write on paths

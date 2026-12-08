@@ -6,7 +6,6 @@ from unittest.mock import Mock, patch
 import ginger.eval as evaluator
 from ginger.ast import TypeRef
 from ginger.builtin import BUILTINS
-from ginger.errors import EvalError
 from ginger.runtime.context import RuntimeContext
 from ginger.runtime.failures import FailureStatus
 from test_failure_contract import checked, recorded
@@ -57,10 +56,9 @@ class FailedArgumentTests(unittest.TestCase):
         self.assertEqual([e.status for e in context.failure_history], [FailureStatus.UNRESOLVED] * 2)
         self.assertEqual(context.next_event_id, 3)
 
-    def assert_stopped(self, source, name, expected):
+    def assert_continues(self, source, expected):
         context, stream = RuntimeContext(), io.StringIO()
-        with redirect_stdout(stream), self.assertRaisesRegex(
-                EvalError, f"uninitialized binding '{name}'.*cause event IDs: \\(1,\\)"):
+        with redirect_stdout(stream):
             evaluator._eval_program_with_context(checked(source)[0], context)
         self.assertEqual(stream.getvalue(), expected)
         self.assertEqual(context.next_event_id, 2)
@@ -78,9 +76,9 @@ class FailedArgumentTests(unittest.TestCase):
                     self.assertEqual(context.next_event_id, 2)
                 builtin.assert_not_called()
 
-    def test_fatal_argument_read_stops_later_arguments_and_body(self):
-        self.assert_stopped(MARK + COMBINE % 'a' +
-            'var x: Float = div(1.0,0.0)\nprint<Float>(combine(mark(1),x,mark(3)))\nprint<Int>(4)', 'x', '1\n')
+    def test_missing_argument_allows_later_arguments_and_body(self):
+        self.assert_continues(MARK + COMBINE % 'a' +
+            'var x: Float = div(1.0,0.0)\nprint<Float>(combine(mark(1),x,mark(3)))\nprint<Int>(4)', '1\n3\n99\n1.0\n4\n')
 
     def test_failed_argument_keeps_earlier_side_effects(self):
         prefix = ('sig fail() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
@@ -110,12 +108,12 @@ class FailedArgumentTests(unittest.TestCase):
         self.assertEqual(context.get_call(2).type_bindings, {'T': TypeRef('Float')})
         self.assertEqual(context.unresolved_pending(1), (1,))
 
-    def test_thunk_snapshot_of_failed_parameter_stops_only_when_forced(self):
+    def test_thunk_snapshot_of_failed_parameter_propagates_when_forced(self):
         source = ('sigtype DeferredFloat() -> Float { failure { Never } }\nsig capture(Float) -> Thunk<DeferredFloat> {}\n'
                   'func capture(x: Float) { return thunk(x) }\n'
                   'var t: Thunk<DeferredFloat> = capture(div(1.0,0.0))\n'
                   'print<Int>(5)\nprint<Float>(force(t))\nprint<Int>(4)')
-        self.assert_stopped(source, 'x', '5\n')
+        self.assert_continues(source, '5\n4\n')
 
     def test_each_parameter_read_reports_its_own_event(self):
         for name, event_id in [('b', 1), ('c', 2)]:

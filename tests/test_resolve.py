@@ -344,7 +344,7 @@ class ResolveTests(unittest.TestCase):
         self.assertIsInstance(result.environment['x'], evaluator.UninitializedBinding)
         self.assertEqual(result.environment['x'].related_event_ids, (2,))
         self.assertEqual([e.status for e in result.failure_history],
-                         [FailureStatus.RESOLVED, FailureStatus.UNRESOLVED])
+                         [FailureStatus.UNRESOLVED] * 2)
 
     def test_handler_context_is_restored_before_following_failure(self):
         _, context, _ = self.run_source(OVERFLOW +
@@ -482,12 +482,12 @@ class LatestWriteTests(unittest.TestCase):
         self.assertEqual(context.failure_history[0].status, FailureStatus.RESOLVED)
         self.assertEqual(env['x'].value, 1.0)
 
-    def test_failed_reassignment_stops_with_or_without_handler(self):
+    def test_failed_reassignment_propagates_with_or_without_handler(self):
         for handler, expected in [('', ''),
                 ('resolve x { FloatOverflow { print<Int>(999) } }\n', '999\n')]:
             with self.subTest(handler=handler):
                 context, env, stream = RuntimeContext(), {}, io.StringIO()
-                with redirect_stdout(stream), self.assertRaisesRegex(EvalError, "uninitialized binding 'x'"):
+                with redirect_stdout(stream):
                     evaluator._eval_program_with_context(checked(
                         'var x: Float = 10.0\nx = mul<Float>(1e308,1e308)\n' + handler + 'print<Float>(x)')[0], context, env)
                 self.assertEqual(stream.getvalue(), expected)

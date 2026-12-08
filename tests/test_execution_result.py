@@ -56,7 +56,7 @@ class ExecutionResultTests(unittest.TestCase):
                                 'resolve x { DivideByZero { x = 2\nx = div(2.0,0.0) } }')
         original, new = result.failure_history
         self.assertEqual(new.caused_by, original.event_id)
-        self.assertEqual(result.unresolved_events, (new,))
+        self.assertEqual(result.unresolved_events, (original, new))
 
     def test_nested_frame_path(self):
         result, _ = self.capture('sig a() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
