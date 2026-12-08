@@ -241,7 +241,7 @@ Float の正常値は exact Python float の有限値です。正負の非正規
 
 mul は両入力が非ゼロで結果がゼロ、div は分子・分母が非ゼロで結果がゼロの場合に Underflow を検出します。ゼロの乗算とゼロ分子の除算は正常で、div は除数が ±0.0 なら DivideByZero を優先します。有限 binary64 は最小正非正規化数の整数倍なので、add / sub の正確な非ゼロ結果はゼロに丸められません。add / sub / neg に Underflow の宣言はありません。
 
-failure は既存の FailureEvent と NoValue を経て処理され、失敗 write は既存値または未初期化状態を保持します。resolve で明示的に回復でき、回復済みイベントも履歴に残ります。
+failure は既存の FailureEvent と NoValue を経て処理され、失敗 write は原因 event ID を持つ UninitializedBinding を保存します。resolve で明示的に回復でき、回復済みイベントも履歴に残ります。
 
 ```ginger
 var x: Float = mul<Float>(5e-324,0.5)
@@ -293,7 +293,7 @@ Phase 3C では custom builtin の `Thunk<SigTypeName>` return を後述の hand
 
 Phase 3A では runtime value contract を producer / consumer 双方で検証します。共通の `prepare_typed_value` は source TypeRef の検証 → widening → target TypeRef の検証を行います。`Int -> Float` / `Int -> Int64` の変換規則は変更せず、範囲外 Int や Bool-as-Int が変換により正常値になる前に停止します。`numeric.widen_value` は pure conversion helper のままです。
 
-checked identifier は expression の静的 TypeRef で読み出しを検証します。builtin / custom builtin / user function は全 argument の準備後にだけ実行し、parameter Cell に不正値を保存しません。引数式の評価順は従来どおり左から右です。user function の正常 return、typed Cell の初期化・再代入・resolve recovery も同じ preparation を通します。resolve は保存成功後に回復を確定し、違反時は既存 failure history を保持します。UninitializedBinding の read は原因 event ID を持つ NoValue、真の NoValue は ordinary value validation の対象外です。
+checked identifier は expression の静的 TypeRef で読み出しを検証します。builtin / custom builtin / user function は全 argument の準備後にだけ実行し、parameter Cell に不正値を保存しません。引数式の評価順は従来どおり左から右です。user function の正常 return、typed Cell の初期化・再代入・resolve recovery も同じ preparation を通します。resolve は handler の正常終了時に対象 binding が Cell なら元イベントを解決し、違反時は既存 failure history を保持します。UninitializedBinding の read は原因 event ID を持つ NoValue、真の NoValue は ordinary value validation の対象外です。
 
 期待型は型検査が記録した expression / assignment target、resolved parameter / return、宣言の TypeRef を正本にします。generic は retained call frame の bindings で具体化し、Python 値・implementation ID・`Cell.typ` metadata から型を推測しません。NaN / ±inf などは print の出力、comparison / arithmetic の実行、custom consumer implementation の呼び出しより前に停止します。consumer 違反も FailureEvent を作らず resolve 不可の fatal `ValueContractViolation` です。既存の immutable snapshot と reason を使い、boundary は `value_read` / `call_argument` / `binding_write` / `function_return` / `force_argument` で区別します。
 
@@ -512,7 +512,7 @@ generic 関数フレームは call site で解決した binding を保持し、�
 
 同名のグローバル変数をローカル変数で shadow できますが、グローバル binding 自体は変更しません。既存の名前解決に従い、関数からのグローバル変数の読み取り・代入は型検査で拒否します。そのため同名グローバルがあっても `var x: Int = x` は拒否します。nested block scope・nested function・一般的な closure は追加していません。
 
-ローカル宣言では initializer の型を決定した後、宣言型との compatibility を検査します。次の例は overflow による初期化失敗後、`return y` で未初期化値を要求するため EvalError で停止し、トップレベルの resolve には到達しません。initializer / assignment の failure は既存の関数 failure 上限検査へ合算します。initializer が宣言済み failure で失敗した変数は値を持たない未初期化 binding とし、再代入が失敗した場合は以前の値を維持します。
+ローカル宣言では initializer の型を決定した後、宣言型との compatibility を検査します。次の例では overflow の原因 event ID とともに `return y` が NoValue を返します。トップレベルの resolve は result に伝播した元イベントを処理し、最後の print は 999 を出力します。initializer / assignment の failure は既存の関数 failure 上限検査へ合算します。initializer が宣言済み failure で失敗した変数は値を持たない未初期化 binding とし、再代入が失敗した場合も対象を原因 event ID 付きの未初期化 binding に置き換えます。
 
 ```ginger
 sig increment(Int) -> Int {
@@ -881,9 +881,9 @@ print<Int>(3)
 
 関数本体の通常文でもNoValueなら次の独立文へ継続します。Phase 5以降は関数ごとのpendingを保持し、正常値・正常Unitと未解決failureが共存できます。明示returnなしで本体末尾へ到達した場合は、途中に未完遂文があっても正常Unitです。return式がNoValueなら関数を終了し、caller側で継続します。
 
-現在の resolve は対象 binding の latest failed write の直接原因だけを扱います。handler が実行されたこと自体では resolved にせず、handler 内で target への write が成功した場合に status を更新します。
+現在の resolve は対象 binding の latest failed write の直接原因だけを扱います。handler が実行されたこと自体では resolved にせず、handler が正常終了した時点で target が Cell なら元イベントの status を更新します。
 
-Thunk / force は EvalResult の受け渡しに必要な対応のみ行い、遅延評価・snapshot の既存規則は維持します。潜在契約のruntime照合は Phase 9 で追加しました。Phase 4 時点の公開 API は環境辞書でした。Phase 7 で契約違反、Phase 8 で ExecutionResult と履歴公開・main診断を導入しました。正常終了・契約違反時は未初期化bindingも結果環境に保持します。未初期化値の読み出しによる EvalError は他の fatal EvalError と同様に例外として表面化し、ExecutionResult は返しません。内部入口へ渡した環境と RuntimeContext には停止までの状態が残ります。
+Thunk / force は EvalResult の受け渡しに必要な対応のみ行い、遅延評価・snapshot の既存規則は維持します。潜在契約のruntime照合は Phase 9 で追加しました。Phase 4 時点の公開 API は環境辞書でした。Phase 7 で契約違反、Phase 8 で ExecutionResult と履歴公開・main診断を導入しました。正常終了・契約違反時は未初期化bindingも結果環境に保持します。現在は宣言済みの未初期化 binding を読むと、原因 event ID とともに NoValue が伝播します。
 
 ## 関数呼び出しごとの pending 伝播（Phase 5）
 
@@ -964,7 +964,7 @@ metadata は RuntimeContext の `(call ID, binding name)` ごとの不変な Bin
 
 `UninitializedBinding.related_event_ids` は診断用として維持します。値を要求する builtin の引数の NoValue は後続評価を止め、失敗した return は関数を終了するため、失敗 write の最新の関連 event ID が直接原因です。正常値と pending が共存した earlier event は回復しません。`calculate(mul<Float>(1e308, 1e308), 1)` では calculate 本体を実行します。失敗した仮引数を返すと、呼び出し元でその原因を resolve できます。仮引数を使わず正常値を返した場合は successful write となり、その binding の resolve では引数由来の未解決イベントを回復しません。
 
-`x = bad1()` の後に `x = bad2()` があれば、resolve x が見るのは bad2 の失敗だけです。同じ FailureId でも event ID で区別し、bad1 の event は unresolved history に残します。さらに `x = 123.0` が成功すれば latest write は success となり、古い失敗は回復対象になりません。その literal write に failure はないため、対応する handler は静的にも拒否されます。静的 failure がある write が runtime で成功した場合は、resolve は合法ですが no-op です。
+`x = bad1()` の後に `x = bad2()` があれば、resolve x が見るのは bad2 の失敗だけです。同じ FailureId でも event ID で区別し、bad1 の event は unresolved history に残します。さらに `x = 123.0` が成功すれば latest write は success となり、古い失敗は回復対象になりません。その literal write に対する resolve は実行時に何もしません。静的 failure がある write が runtime で成功した場合は、resolve は合法ですが no-op です。
 
 handler の新 event には `caused_by = 元 event ID` を設定します。target への代入が失敗した場合も latest write はその新しい失敗で置き換え、元の write には戻しません。fatal な契約違反・EvalError・Python 例外は通常の終了経路へ変換しません。
 
@@ -1187,7 +1187,7 @@ force時は通常のEvalResult経路を使います。NoValueなら親演算を�
 
 Phase 2.5 の builtin return 時の保存契約 subset 検査後も、この force 時の二重の failure 契約検証を維持します。Phase 3A では保存 metadata の契約超過を read / argument / force 開始時にも検出し、実 failure が出なくても停止します。その検証後に成功値だけを value contract で検査し、違反は `ExecutionResult.value_contract_violation` に記録します。FailureContractViolation と ValueContractViolation は別の診断です。
 
-Thunkが未初期化bindingをcaptureすること自体は許可します。forceがその値を実際に要求すると同じ読み出し境界で EvalError により停止し、過去の原因eventを再発生させず、新しいFailureEventや潜在failureとして扱いません。lexical environment snapshotは維持するため、capture後に元のvarを回復しても、snapshot内の未初期化bindingをforceで読むと停止します。
+Thunkが未初期化bindingをcaptureすること自体は許可します。force がその binding を読むと、作成時の snapshot にある原因 event ID とともに NoValue を返します。新しい FailureEvent は生成しません。capture 後に元の var に正常値を代入しても snapshot の状態は維持されます。
 
 force専用CallFrameは追加していません。builtin failureはforce実行中のcurrent callへ帰属し、Thunk内のユーザー関数呼び出しは通常のchild frameを作ります。lexical environmentを作成元から取得してもcall identityを作成元へ戻しません。
 

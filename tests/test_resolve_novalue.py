@@ -175,3 +175,61 @@ class ResolveNoValueTests(unittest.TestCase):
                     self.assertEqual(result.environment["y"].value, 1.0)
                 else:
                     self.assertEqual(result.environment["y"].cause_event_id, caller.event_id)
+
+    def test_fresh_and_propagated_overflow_in_same_function(self):
+        declarations = """
+            sigtype D() -> Int {}
+            sig identity(Int) -> Int {}
+            func identity(i: Int) { return i }
+            sig first<T>(T,T) -> T {}
+            func first(left: T, right: T) { return left }
+        """
+        for handler in (
+            "x = p x = x",
+            "let copy: Int = p x = copy",
+            "let a: Int = p let b: Int = a x = b",
+            "resolve x { IntegerOverflow { x = p } } x = x",
+            "x = p resolve x { IntegerOverflow { x = x } } x = x",
+            "var a: Int = p let copy: Int = a a = 0 x = copy",
+            "var a: Int = p let t: Thunk<D> = thunk(a) a = 0 x = force(t)",
+            "x = identity(p)",
+            "x = first<Int>(right:0, left:p)",
+        ):
+            function = f"""
+                sig f(Int) -> Int {{}}
+                func f(p: Int) {{
+                    var x: Int = add<Int>(p, 1)
+                    resolve x {{ IntegerOverflow {{ {handler} }} }}
+                    return x
+                }}
+            """
+            for argument, status in (("9007199254740991", FailureStatus.RESOLVED),
+                                     (self.overflow, FailureStatus.UNRESOLVED)):
+                with self.subTest(handler=handler, argument=argument):
+                    result = run(declarations + function + f"var y: Int = f({argument})")
+                    self.assertIsNone(result.contract_violation)
+                    event, = result.failure_history
+                    self.assertEqual(event.status, status)
+                    if status is FailureStatus.RESOLVED:
+                        self.assertEqual(result.environment["y"].value, 9007199254740991)
+                    else:
+                        self.assertEqual(result.environment["y"].cause_event_id, event.event_id)
+
+    def test_force_snapshot_in_recovery(self):
+        prefix = "sigtype D() -> Int {} "
+        result = run(prefix + self.program("let t: Thunk<D> = thunk(0) x = force(t)"))
+        self.assertIsNone(result.contract_violation)
+        caller, original = result.failure_history
+        self.assertNotEqual(caller.event_id, original.event_id)
+        self.assertEqual(caller.status, FailureStatus.UNRESOLVED)
+        self.assertEqual(original.status, FailureStatus.RESOLVED)
+        with self.assertRaisesRegex(TypecheckError, "undeclared failures: IntegerOverflow"):
+            compile(prefix + self.program("let t: Thunk<D> = thunk(p) x = force(t)"))
+
+    def test_outer_proof_cannot_discharge_independent_nested_write(self):
+        source = self.program(
+            f"var other: Int = {self.overflow} "
+            "resolve other { IntegerOverflow { other = p } } x = p",
+        ).replace("var x: Int = " + self.overflow, "var x: Int = add<Int>(p, 1)")
+        with self.assertRaisesRegex(TypecheckError, "undeclared failures: IntegerOverflow"):
+            compile(source)
