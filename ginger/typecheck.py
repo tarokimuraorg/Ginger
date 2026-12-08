@@ -40,6 +40,7 @@ class Binding:
     ty: TypeRef
     mutable: bool   # let=False, var=True
     latest_write_failures: FailureSet = EMPTY_FAILURES
+    guaranteed_value: bool = False
 
 def same_type(a: TypeRef, b: TypeRef) -> bool:
     return _same_type(a, b)
@@ -325,6 +326,30 @@ def may_leave_independent_pending(expr, syms, sources, visiting=frozenset()):
     return False
 
 
+def required_value_inputs(expr, syms):
+    """Bindings that had values if this call generated a fresh failure."""
+    if not isinstance(expr, CallExpr) or expr.callee in {"thunk", "force"}:
+        return set()
+    # A nested argument could fail before the implementation is reached.
+    if not all(isinstance(a.expr, (IdentExpr, IntLit, Int64Lit, FloatLit, StringLit))
+               for a in expr.args):
+        return set()
+    inputs = {i: a.expr.name for i, a in enumerate(expr.args) if isinstance(a.expr, IdentExpr)}
+    func = syms.funcs.get(expr.callee)
+    if func is None:
+        return set(inputs.values())
+    # A return-only wrapper around a strict builtin has the same prerequisite
+    # for the parameters used by that builtin. Other callees can ignore NoValue.
+    if len(func.body.stmts) != 1 or not isinstance(func.body.stmts[0], ReturnStmt):
+        return set()
+    returned = func.body.stmts[0].expr
+    if not isinstance(returned, CallExpr) or returned.callee in syms.funcs:
+        return set()
+    required = required_value_inputs(returned, syms)
+    return {name for i, name in inputs.items()
+            if (expr.args[i].name if expr.arg_style == "named" else func.params[i].name) in required}
+
+
 def analyze_local_statements(statements, env, syms, check=None, *, preserve_occurrences=False,
                              diagnostics=None):
     """Track latest writes per execution path, keeping effects from earlier writes."""
@@ -332,13 +357,13 @@ def analyze_local_statements(statements, env, syms, check=None, *, preserve_occu
     origins = []
     independent = []
 
-    parameters = frozenset(env)
-
-    def known_replacement_value(expr):
-        # Live failed parameters can propagate NoValue despite an empty static
-        # effect. Local binding reads produce a value or stop evaluation.
+    def known_replacement_value(expr, scope):
         if isinstance(expr, IdentExpr):
-            return expr.name not in parameters
+            binding = scope.get(expr.name)
+            return binding is not None and binding.guaranteed_value
+        if isinstance(expr, CallExpr):
+            # Construction publishes the thunk without evaluating its body.
+            return expr.callee == "thunk"
         return isinstance(expr, (IntLit, Int64Lit, FloatLit, StringLit))
 
     def statement(st, scope, latest, sources, protected, path_start, selected=None):
@@ -346,6 +371,8 @@ def analyze_local_statements(statements, env, syms, check=None, *, preserve_occu
             return resolve(st, scope, latest, sources, protected, path_start, selected)
         if isinstance(st, AssignStmt) and st.name in protected:
             raise TypecheckError(f"cannot assign to outer binding '{st.name}' in resolve handler")
+        # Snapshot the RHS before the type-check callback updates the target.
+        guaranteed = known_replacement_value(st.expr, scope)
         if check:
             check(st, scope)
         contract = symbolic_effect_expr(st.expr, scope, syms)
@@ -353,7 +380,7 @@ def analyze_local_statements(statements, env, syms, check=None, *, preserve_occu
         if isinstance(st, (VarDecl, AssignStmt)):
             typ = st.typ if isinstance(st, VarDecl) else scope[st.name].ty
             mutable = st.mutable if isinstance(st, VarDecl) else scope[st.name].mutable
-            scope[st.name] = Binding(typ, mutable, contract.potential_failures())
+            scope[st.name] = Binding(typ, mutable, contract.potential_failures(), guaranteed)
             latest[st.name] = {len(effects)}
             sources[st.name] = st.expr
         origins.append(id(st))
@@ -394,12 +421,20 @@ def analyze_local_statements(statements, env, syms, check=None, *, preserve_occu
                 continue
             possible_failures.update(local[st.target].latest_write_failures)
             possible_writes.update(writes[st.target])
-            direct_recovery = writes[st.target] != incoming and not local[st.target].latest_write_failures
+            replacement = values.get(st.target)
+            # Outer inputs cannot be reassigned by this handler. A mutable
+            # input may, however, have changed since the original call.
+            uses_required_input = (isinstance(replacement, IdentExpr)
+                                   and replacement.name in scope
+                                   and not scope[replacement.name].mutable
+                                   and replacement.name in required_value_inputs(sources.get(st.target), syms))
+            direct_recovery = (writes[st.target] != incoming
+                               and (local[st.target].guaranteed_value or uses_required_input))
             if (diagnostics is None and not preserve_occurrences and len(incoming) == 1
                     and (direct_recovery or nested_recovery)):
                 # Report a guaranteed recovery to the enclosing handler; only
                 # the owner of the original effect may actually subtract it.
-                if selected == cause and (nested_recovery or known_replacement_value(values.get(st.target))):
+                if selected == cause:
                     recovers_selected = True
                 index, = incoming
                 # A nested handler cannot discharge an earlier write on paths
@@ -415,10 +450,10 @@ def analyze_local_statements(statements, env, syms, check=None, *, preserve_occu
                     continue
                 old = effects[index]
                 effects[index] = FailureContract(old.potential_failures() - handled)
-        scope[st.target] = Binding(binding.ty, binding.mutable, frozenset(possible_failures))
-        latest[st.target] = possible_writes
         if possible_writes != incoming:
+            scope[st.target] = Binding(binding.ty, binding.mutable, frozenset(possible_failures))
             sources.pop(st.target, None)
+        latest[st.target] = possible_writes
 
         return recovers_selected
 
