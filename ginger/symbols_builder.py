@@ -660,6 +660,8 @@ def build_symbols(prog: Program) -> Symbols:
                     raise TypecheckError(
                         f"sig '{item.name}' cannot have both requires and builtin (choose one dispatch style)"
                     )
+                if b == ORD_DERIVED_EQ:
+                    raise TypecheckError(f"reserved builtin '{b}' cannot be used in sig '{item.name}'")
                 if b not in BUILTINS:
                     raise TypecheckError(f"unknown builtin '{b}' for sig '{item.name}'")
                 

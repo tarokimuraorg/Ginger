@@ -9,12 +9,13 @@ from unittest.mock import Mock, patch
 
 from test_failure_contract import checked, output
 from ginger.core.catalog_loader import load_core_catalog_json
-from ginger.ast import TypeRef
+from ginger.ast import Program, SigDecl, TypeRef
 from ginger.builtin import BUILTINS, MANAGED_FAILURES, project_comparison
 from ginger.eval import eval_program
 from ginger.errors import TypecheckError
 from ginger.core.failure_spec import EMPTY_FAILURES, FailureId
 from ginger.runtime.failures import RaisedFailure
+from ginger.symbols_builder import build_symbols
 from ginger.typecheck import compatible
 
 
@@ -261,6 +262,34 @@ class ComparisonApiTests(unittest.TestCase):
     def test_derived_eq_requires_ord(self):
         with self.assertRaisesRegex(TypecheckError, 'core.ord.eq'):
             checked('type Box\nimpl Box guarantees Equatable { eq = builtin core.ord.eq }')
+
+    def test_derived_eq_reserved_in_direct_sig(self):
+        builtin = 'core.ord.eq'
+        sig = SigDecl(name='alias', params=[], ret=TypeRef('Bool'), requires=[], builtin=builtin)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'alias.json'
+            path.write_text(json.dumps({'sigs': [
+                {'name': 'alias', 'ret': {'ref': 'Bool'}, 'builtin': builtin}
+            ]}))
+            catalog = load_core_catalog_json(path)
+
+        for route, items in [('AST', [sig]), ('catalog', catalog)]:
+            for registered in (False, True):
+                with self.subTest(route=route, registered=registered), patch.dict(BUILTINS):
+                    if registered:
+                        BUILTINS[builtin] = lambda: True
+                    else:
+                        BUILTINS.pop(builtin, None)
+                    with self.assertRaisesRegex(TypecheckError, r'core\.ord\.eq'):
+                        build_symbols(Program(items))
+
+    @patch.dict(BUILTINS, {'core.ord.eq': lambda: True})
+    def test_derived_eq_rejected_for_other_impl_methods(self):
+        box = 'type Box\nimpl Box guarantees Equatable { eq = builtin core.ord.eq }\n'
+        with self.assertRaisesRegex(TypecheckError, 'Ord.cmp'):
+            checked(box + 'impl Box guarantees Ord { cmp = builtin core.ord.eq }')
+        with self.assertRaisesRegex(TypecheckError, 'unknown method'):
+            checked('type Box\nimpl Box guarantees Equatable { other = builtin core.ord.eq }')
 
     def test_cmp_signature_only_failure(self):
         compare = Mock(side_effect=RaisedFailure(FailureId.IOErr))
