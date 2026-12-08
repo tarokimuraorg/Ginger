@@ -51,6 +51,7 @@ class ResolvedCall:
     argument_order: tuple[int, ...] = ()
     deferred_requirements: tuple[RequireClause, ...] = ()
     deferred_type_var: str | None = None
+    caller_requirements: tuple[RequireClause, ...] = ()
 
 
 @dataclass(frozen=True)

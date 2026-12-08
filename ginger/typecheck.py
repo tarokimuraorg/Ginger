@@ -78,6 +78,23 @@ def satisfies_effect_requirements(typ, requirements, syms):
     return True
 
 
+def reachable_signature_contract(contract, requirements, syms):
+    clauses = set()
+    for clause in contract.conditional:
+        bounds = [req for req in requirements if req.type_var == clause.type_var]
+        if not bounds:
+            clauses.add(clause)
+            continue
+        # Only members of the condition's group can trigger this failure.
+        members = syms.typegroups[clause.group_name]
+        reachable = {typ for typ in members if satisfies_effect_requirements(typ, bounds, syms)}
+        if reachable and reachable == members:
+            clauses.add(clause)
+        else:
+            clauses.update(CandidateFailure(clause.failure_id, clause.type_var, typ) for typ in reachable)
+    return FailureContract(contract.unconditional, frozenset(clauses))
+
+
 def type_from_identity(key):
     if isinstance(key, str):
         return TypeRef(key)
@@ -119,6 +136,7 @@ def symbolic_effect_call(call: CallExpr, env: Dict[str, Binding], syms) -> Failu
     resolved = syms.resolved_calls[id(call)]
     callee_eff = substitute_contract(signature_contract(syms, call.callee),
                                      resolved.type_bindings, syms.typegroups)
+    callee_eff = reachable_signature_contract(callee_eff, resolved.caller_requirements, syms)
     if call.callee not in syms.funcs:
         implementation_effect = builtin_failure_contract(
             EMPTY_FAILURES, resolved.implementation, direct_builtin=sig.builtin is not None)
@@ -134,7 +152,6 @@ def symbolic_effect_call(call: CallExpr, env: Dict[str, Binding], syms) -> Failu
                     f"unknown inherited method '{resolved.deferred_method}' "
                     f"in guarantee '{resolved.deferred_guarantee}'"
                 )
-            signature_effect = callee_eff
             for typ, guarantee, method in syms.impls:
                 if (guarantee != owner[0] or method != resolved.deferred_method
                         or resolved.deferred_guarantee not in syms.type_guarantees.get(typ, ())
@@ -143,27 +160,13 @@ def symbolic_effect_call(call: CallExpr, env: Dict[str, Binding], syms) -> Failu
                 implementation, projection = syms.resolve_method(
                     typ, guarantee, method, resolved.comparison_projection)
                 candidate_failures = builtin_failure_contract(EMPTY_FAILURES, implementation, direct_builtin=False)
-                if owner[0] == "Equatable" and method == "eq":
-                    if projection is not None:
-                        cmp_effect = cmp_signature_contract(syms, type_from_identity(typ))
-                        candidate_failures |= cmp_effect.concrete_failures()
-                    clauses = frozenset(CandidateFailure(fid, resolved.deferred_type_var, typ)
-                                        for fid in candidate_failures)
-                    callee_eff = union_contracts(callee_eff, FailureContract(conditional=clauses))
-                    continue
-                candidate_contract = signature_effect
                 if projection is not None:
-                    cmp_effect = cmp_signature_contract(syms, resolved.parameter_types[0])
-                    # Keep symbolic conditions for the caller, but only when
-                    # this reachable Ord implementation can satisfy them.
-                    reachable = frozenset(c for c in cmp_effect.conditional if typ in syms.typegroups[c.group_name])
-                    candidate_contract = union_contracts(candidate_contract, FailureContract(cmp_effect.unconditional, reachable))
-                # A symbolic clause covers a managed failure only for dispatch
-                # types on which that particular clause holds.
-                covered = {c.failure_id for c in candidate_contract.conditional
-                           if c.type_var == resolved.deferred_type_var and typ in syms.typegroups[c.group_name]}
-                callee_eff = union_contracts(callee_eff, candidate_contract)
-                implementation_effect |= candidate_failures - covered
+                    cmp_effect = cmp_signature_contract(syms, type_from_identity(typ))
+                    candidate_failures |= cmp_effect.concrete_failures()
+                clauses = frozenset(CandidateFailure(fid, resolved.deferred_type_var, typ)
+                                    for fid in candidate_failures)
+                extra = uncovered_contract(FailureContract(conditional=clauses), callee_eff, syms.typegroups)
+                callee_eff = union_contracts(callee_eff, extra)
         elif resolved.comparison_projection is not None:
             callee_eff = union_contracts(callee_eff, cmp_signature_contract(
                 syms, resolved.parameter_types[0]))
@@ -812,5 +815,5 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
             raise TypecheckError(f"no implementation for function '{sig.name}'")
     syms.resolved_calls[id(call)] = ResolvedCall(
         tmap, parameter_types, return_type, implementation, deferred_guarantee, deferred_method, comparison_projection, argument_order,
-        deferred_requirements, deferred_type_var)
+        deferred_requirements, deferred_type_var, tuple(requirements))
     return return_type

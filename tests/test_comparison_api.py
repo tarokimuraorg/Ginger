@@ -350,6 +350,45 @@ class ComparisonApiTests(unittest.TestCase):
                 checked(source)
             checked(source.replace('{}', '{ failure { IOErr } }'))
 
+    def test_cmp_signature_under_compound_requirements(self):
+        condition = {'failure': 'IOErr', 'when': {'typevar': 'T', 'in': 'BoundedArithmetic'}}
+        groups = 'typegroup Numbers { Int, Float } typegroup Floats { Float } typegroup Integers { Int } '
+        cases = [
+            ('Floats', '', True), ('Numbers require U in Floats', '', True),
+            ('Integers', '', False), ('Numbers', '', False), ('Numbers', 'IOErr', True),
+            ('Numbers', 'IOErr when U in Integers', True), ('Numbers', 'IOErr when U in Floats', False),
+        ]
+        with signature_failure(condition):
+            for name, ret in RETURNS.items():
+                for group, failure, accepted in cases:
+                    source = (groups + f'sig f<U>(U,U) -> {ret} {{ require U guarantees Ord require U in {group} '
+                              + (f'failure {{ {failure} }}' if failure else '')
+                              + f' }} func f(a: U,b: U) {{ return {name}<U>(a,b) }}')
+                    with self.subTest(name=name, group=group, failure=failure):
+                        if accepted:
+                            checked(source)
+                        else:
+                            with self.assertRaisesRegex(TypecheckError, 'IOErr'):
+                                checked(source)
+
+    def test_inherited_cmp_signature_through_relay_and_thunk(self):
+        condition = {'failure': 'IOErr', 'when': {'typevar': 'T', 'in': 'BoundedArithmetic'}}
+        source = ('guarantee Child extends Ord {} impl Float guarantees Child {} '
+                  'typegroup Numbers { Int, Float } '
+                  'sig inner<U>(U,U) -> Ordering { require U guarantees Ord '
+                  'failure { IOErr when U in BoundedArithmetic } } '
+                  'func inner(a: U,b: U) { return cmp<U>(a,b) } '
+                  'sigtype Saved() -> Ordering {} '
+                  'sig outer<V>(V,V) -> Ordering { require V guarantees Child require V in Numbers } '
+                  'func outer(a: V,b: V) { let t: Thunk<Saved> = thunk(inner<V>(a,b)) return force(t) } ')
+        with signature_failure(condition):
+            checked(source + 'let x: Ordering = outer<Float>(1.0,2.0)')
+            with self.assertRaisesRegex(TypecheckError, 'thunk|Thunk'):
+                checked('impl Int guarantees Child {} ' + source)
+            with patch.dict(MANAGED_FAILURES, {'core.float.cmp': frozenset({FailureId.IOErr})}):
+                with self.assertRaisesRegex(TypecheckError, 'IOErr'):
+                    checked(source)
+
     def test_generic_cmp_signature_only_for_ord_candidates(self):
         source = ('typegroup Candidates { Int, String } typegroup Covered { Int } '
                   'sig same<U>(U,U) -> Bool { require U guarantees Equatable require U in Candidates '

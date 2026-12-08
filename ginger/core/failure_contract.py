@@ -75,10 +75,11 @@ def uncovered_contract(inferred: FailureContract, declared: FailureContract, typ
     def covered(clause):
         if clause.failure_id in declared.unconditional or clause in declared.conditional:
             return True
-        return isinstance(clause, CandidateFailure) and any(
-            other.failure_id == clause.failure_id and other.type_var == clause.type_var
-            and other.matches(clause.concrete_type, typegroups) for other in declared.conditional
-        )
+        subjects = ((clause.concrete_type,) if isinstance(clause, CandidateFailure)
+                    else typegroups[clause.group_name])
+        declarations = [other for other in declared.conditional
+                        if other.failure_id == clause.failure_id and other.type_var == clause.type_var]
+        return all(any(other.matches(key, typegroups) for other in declarations) for key in subjects)
 
     return FailureContract(
         inferred.unconditional - declared.unconditional,
