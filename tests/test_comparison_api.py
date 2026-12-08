@@ -294,15 +294,19 @@ class ComparisonApiTests(unittest.TestCase):
     def test_cmp_signature_only_failure(self):
         compare = Mock(side_effect=RaisedFailure(FailureId.IOErr))
         with cmp_signature_failure('IOErr'), patch.dict(BUILTINS, {'core.int.cmp': compare}):
-            for name, result_type in [('cmp', 'Ordering'), ('eq', 'Bool')]:
-                with self.assertRaisesRegex(TypecheckError, 'undeclared failures: IOErr'):
-                    checked(f'sig check() -> {result_type} {{}} '
-                            f'func check() {{ return {name}<Int>(1,2) }}')
-                result = self.evaluate(f'var x: {result_type} = {name}<Int>(1,2)')
-                self.assertIsNone(result.contract_violation)
-                self.assertEqual([e.failure_id for e in result.failure_history], [FailureId.IOErr])
-                compare.assert_called_once()
-                compare.reset_mock()
+            for name, result_type in RETURNS.items():
+                typ, args = {'lt': ('Float', '1.0,2.0'), 'balance': ('Int64', '1i64,2i64')}.get(
+                    name, ('Int', '1,2'))
+                call = f'{name}<{typ}>({args})'
+                with self.subTest(name=name), self.assertRaisesRegex(TypecheckError, 'undeclared failures: IOErr'):
+                    checked(f'sig check() -> {result_type} {{}} func check() {{ return {call} }}')
+                with self.subTest(name=name, runtime=True), patch.dict(BUILTINS, {'core.float.cmp': compare}):
+                    result = self.evaluate(f'var x: {result_type} = {call}')
+                    compare.assert_called_once()
+                    compare.reset_mock()
+                    self.assertIsNone(result.contract_violation)
+                    self.assertIsNone(result.value_contract_violation)
+                    self.assertEqual([e.failure_id for e in result.failure_history], [FailureId.IOErr])
             checked('sig check() -> Bool {} func check() { return eq<String>("a","b") }')
 
     def test_conditional_cmp_signature_through_generic_thunk(self):
@@ -335,6 +339,56 @@ class ComparisonApiTests(unittest.TestCase):
                 result = self.evaluate('var x: Bool = eq<Float>(1.0,2.0)')
                 self.assertIsNotNone(result.contract_violation)
                 self.assertEqual(result.failure_history, ())
+
+    def test_derived_conditional_contract_through_generic_thunk(self):
+        condition = {'failure': 'IOErr', 'when': {'typevar': 'T', 'in': 'BoundedArithmetic'}}
+        for name in ('gt', 'lt', 'balance', 'slope'):
+            ret = RETURNS[name]
+            fallback = {'Bool': True, 'Ordering': ('Ordering', 'Flat'), 'Slope': ('Slope', 'Flat')}[ret]
+            compare = Mock(side_effect=RaisedFailure(FailureId.IOErr))
+            with self.subTest(name=name), cmp_signature_failure(condition), patch.dict(
+                    BUILTINS, {'core.int.cmp': compare, 'test.fallback': lambda: fallback}):
+                source = (f'sig inner<U>(U,U) -> {ret} {{ require U guarantees Ord '
+                          'failure { IOErr when U in BoundedArithmetic } } '
+                          f'func inner(a: U,b: U) {{ return {name}<U>(a,b) }} '
+                          f'sig outer<V>(V,V) -> {ret} {{ require V guarantees Ord '
+                          'failure { IOErr when V in BoundedArithmetic } } '
+                          'func outer(a: V,b: V) { return inner<V>(a,b) } '
+                          f'sigtype Saved<V>() -> {ret} {{ failure {{ IOErr when V in BoundedArithmetic }} }} '
+                          f'sig fallback() -> {ret} {{ builtin test.fallback }} ')
+                for var in ('U', 'V'):
+                    with self.assertRaisesRegex(TypecheckError, 'IOErr'):
+                        checked(source.replace(f'IOErr when {var} in BoundedArithmetic', 'Never', 1))
+                checked(f'typegroup Floats {{ Float }} sig safe<U>(U,U) -> {ret} '
+                        f'{{ require U guarantees Ord require U in Floats }} '
+                        f'func safe(a: U,b: U) {{ return {name}<U>(a,b) }}')
+                saved = source + 'let t: Thunk<Saved<Int>> = thunk(outer<Int>(1,2)) '
+                self.evaluate(saved)
+                compare.assert_not_called()
+                result = self.evaluate(saved + f'var x: {ret} = force(t) '
+                                       'resolve x { IOErr { x = fallback() } } '
+                                       'let u: Thunk<Saved<Float>> = thunk(outer<Float>(1.0,2.0)) '
+                                       f'var y: {ret} = force(u)')
+                compare.assert_called_once()
+                self.assertIsNone(result.contract_violation)
+                self.assertEqual([e.failure_id for e in result.failure_history], [FailureId.IOErr])
+                self.assertEqual(result.unresolved_events, ())
+                self.assertEqual(result.environment['x'].value, fallback)
+                self.assertEqual(result.environment['y'].value, project_comparison(('Ordering', 'Right'), name))
+
+    def test_user_comparison_contract(self):
+        for name in ('balance', 'slope'):
+            ret = RETURNS[name]
+            flat = (ret, 'Flat')
+            with self.subTest(name=name), cmp_signature_failure('IOErr'), patch.dict(
+                    BUILTINS, {'test.flat': lambda: flat}):
+                source = (f'sig flat() -> {ret} {{ builtin test.flat }} '
+                          f'func {name}(a: T,b: T) {{ return flat() }} '
+                          f'sig check() -> {ret} {{}} func check() {{ return {name}<Int>(1,2) }} '
+                          f'var x: {ret} = check()')
+                self.assertEqual(self.evaluate(source).environment['x'].value, flat)
+                with self.assertRaisesRegex(TypecheckError, 'IOErr'):
+                    checked(source.replace('return flat()', 'let order: Ordering = cmp<T>(a,b) return flat()'))
 
     def test_cmp_signature_respects_reachable_equatable_types(self):
         source = ('typegroup TextOnly { String } '

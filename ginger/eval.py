@@ -467,7 +467,7 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
         raise EvalError(f"function '{expr.callee}' has no resolved runtime implementation")
     sig = syms.sigs[expr.callee]
     declared = instantiated_signature_failures(syms, expr.callee, resolved.type_bindings)
-    if resolved.comparison_projection == "eq":
+    if resolved.comparison_projection is not None:
         declared |= cmp_signature_contract(syms, resolved.parameter_types[0]).concrete_failures()
     contract = builtin_failure_contract(declared,
                                        resolved.implementation,

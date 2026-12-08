@@ -135,15 +135,16 @@ def symbolic_effect_call(call: CallExpr, env: Dict[str, Binding], syms) -> Failu
                         or resolved.deferred_guarantee not in syms.type_guarantees.get(typ, ())
                         or not satisfies_effect_requirements(typ, resolved.deferred_requirements, syms)):
                     continue
-                implementation, projection = syms.resolve_method(typ, guarantee, method)
+                implementation, projection = syms.resolve_method(
+                    typ, guarantee, method, resolved.comparison_projection)
                 implementation_effect |= builtin_failure_contract(EMPTY_FAILURES, implementation, direct_builtin=False)
-                if projection == "eq":
+                if projection is not None:
                     cmp_effect = cmp_signature_contract(syms, resolved.parameter_types[0])
                     # Keep symbolic conditions for the caller, but only when
                     # this reachable Ord implementation can satisfy them.
                     reachable = frozenset(c for c in cmp_effect.conditional if typ in syms.typegroups[c.group_name])
                     callee_eff = union_contracts(callee_eff, FailureContract(cmp_effect.unconditional, reachable))
-        elif resolved.comparison_projection == "eq":
+        elif resolved.comparison_projection is not None:
             callee_eff = union_contracts(callee_eff, cmp_signature_contract(
                 syms, resolved.parameter_types[0]))
         implementation_effect -= frozenset(
