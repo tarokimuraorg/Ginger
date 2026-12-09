@@ -232,11 +232,11 @@ def reachable_signature_contract(contract, requirements, syms):
             # Proven unreachable under the caller's available constraints.
             continue
         if isinstance(clause.type_var, TypeRef):
-            # Box<U> (and Box<Box<U>>) has a single symbolic degree of
-            # freedom. Project group members back onto U, preserving exactly
-            # which concrete instantiations can emit the failure. For a
-            # multi-variable subject, retain the original correlated clause
-            # instead of inventing independent per-variable conditions.
+            # When there is only one symbolic variable, project each exact
+            # group member onto that variable (Box<U> -> U=Int). For two or
+            # more variables keep the *whole concrete member* associated with
+            # its structural subject (Pair<U,V> -> Pair<Int,String>), so a
+            # later coverage check can evaluate correlated U and V together.
             matches = [candidates[member] for member in reachable]
             if matches and all(len(binding) == 1 for binding in matches):
                 variables = {next(iter(binding)) for binding in matches}
@@ -246,7 +246,9 @@ def reachable_signature_contract(contract, requirements, syms):
                         clause.failure_id, variable, binding[variable])
                         for binding in matches)
                     continue
-            clauses.add(clause)
+            clauses.update(CandidateFailure(
+                clause.failure_id, clause.type_var, member)
+                for member in reachable)
         elif reachable == members:
             clauses.add(clause)
         else:
