@@ -291,8 +291,11 @@ def eval_expr(expr: Expr, env: Dict[str, Binding], syms, outer: Optional[Dict[st
                     and binding.parameter_call_id == context.current_call_id
                     and context.get_event(binding.cause_event_id).status is FailureStatus.UNRESOLVED):
                 return EvalResult(NoValue(), binding.related_event_ids, binding.cause_event_id)
-            raise EvalError(f"cannot read uninitialized binding '{expr.name}' "
-                            f"(cause event IDs: {binding.related_event_ids})")
+            raise EvalError(
+                f"cannot read uninitialized binding '{expr.name}' "
+                f"(cause event IDs: {binding.related_event_ids})",
+                causal_trace=context.causal_graph.explain_failure(
+                    binding.cause_event_id, value_use=f"binding '{expr.name}'"))
         if binding is not None:
             value = binding.value
             # Host-constructed unchecked ASTs retain their low-level semantics.
