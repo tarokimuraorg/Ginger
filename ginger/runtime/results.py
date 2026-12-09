@@ -107,3 +107,11 @@ class ExecutionResult:
         from .causal_graph import CausalGraph
         return CausalGraph.from_history(
             self.call_frames, self.failure_history, self.incomplete_statements)
+
+    def explain_failure(self, event_id: int) -> str:
+        """Human-readable trace for one recorded failure event."""
+        return self.causal_graph.explain_failure(event_id)
+
+    def explain_incomplete(self, ordinal: int) -> str:
+        """Human-readable trace for one incomplete statement (1-based)."""
+        return self.causal_graph.explain_incomplete(ordinal)
