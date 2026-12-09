@@ -13,6 +13,7 @@ from typing import Iterable, Mapping
 from .context import (CallFrame, IncompleteStatement, FailedValueUse,
                       ValueFlowStep, ValueRecovery, FailureInput)
 from .failures import FailureEvent
+from .value_origin import ValueOrigin, MAX_ORIGIN_DEPTH, MAX_ORIGIN_PARENTS
 
 
 @dataclass(frozen=True)
@@ -171,6 +172,25 @@ class CausalGraph:
                 edges.append(CausalEdge(
                     f"flow:{recovery.previous_step_id}", node_id, "replaced_by"))
 
+        def add_value_origin(origin: ValueOrigin, input_id: int,
+                             path: str, depth: int) -> str:
+            node_id = f"origin:{input_id}:{path}"
+            provenance_label = origin.kind + ": " + origin.label
+            if origin.write_id is not None:
+                provenance_label += f" [write #{origin.write_id}]"
+            if origin.call_id is not None:
+                provenance_label += f" [call #{origin.call_id}]"
+            if origin.truncated or (depth >= MAX_ORIGIN_DEPTH and origin.parents):
+                provenance_label += " [lineage truncated]"
+            nodes.append(CausalNode(
+                node_id, "value_origin", provenance_label, source_pos=origin.source_pos))
+            if depth < MAX_ORIGIN_DEPTH:
+                for index, parent in enumerate(origin.parents[:MAX_ORIGIN_PARENTS], 1):
+                    parent_id = add_value_origin(
+                        parent, input_id, f"{path}.{index}", depth + 1)
+                    edges.append(CausalEdge(parent_id, node_id, "contributed_value"))
+            return node_id
+
         seen_inputs = set()
         seen_indices = set()
         events_by_id = {event.event_id: event for event in events}
@@ -193,6 +213,10 @@ class CausalGraph:
                 source_pos=operand.use_pos))
             edges.append(CausalEdge(
                 node_id, f"failure:{operand.failure_event_id}", "used_as_input"))
+            if operand.value_origin is not None:
+                source_id = add_value_origin(operand.value_origin, operand.input_id,
+                                             "root", 1)
+                edges.append(CausalEdge(source_id, node_id, "provided_value"))
             if operand.last_write_pos is not None:
                 site_id = f"write_site:{operand.input_id}"
                 nodes.append(CausalNode(
@@ -391,6 +415,21 @@ class CausalGraph:
                     last_write_location = self.source_location(index[site].source_pos)
                     if last_write_location is not None:
                         lines.append(f"      Latest successful write: {last_write_location}")
+                # Display the recorded, bounded value lineage. These are
+                # contributing data sources, not proofs of a root cause.
+                sources = [edge.source for edge in self.edges
+                           if edge.target == input_id and edge.kind == "provided_value"]
+                def describe_origin(node_id: str, level: int):
+                    origin_node = index[node_id]
+                    location = self.source_location(origin_node.source_pos)
+                    lines.append("      " + "  " * level + origin_node.label
+                                 + (f" at {location}" if location else ""))
+                    for edge in self.edges:
+                        if edge.target == node_id and edge.kind == "contributed_value":
+                            describe_origin(edge.source, level + 1)
+                for source_id in sources:
+                    lines.append("      Value lineage (bounded, not causal blame):")
+                    describe_origin(source_id, 0)
         if len(handling) > 1:
             lines.append(
                 "  Handling context (not a causal claim): "
