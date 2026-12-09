@@ -449,5 +449,53 @@ resolve x { DivideByZero { x = 5.0 } }""")
         self.assertEqual(a, b)
 
 
+    def test_handler_producing_another_missing_value_is_not_recovery(self):
+        source = """var x: Float = resolve div(1.0,0.0) {
+    DivideByZero { return div(2.0,0.0) }
+}"""
+        result = run(source)
+        self.assertEqual(len(result.failure_history), 2)
+        self.assertEqual(result.value_recoveries, ())
+        graph = result.causal_graph
+        self.assertIn(
+            CausalEdge("failure:1", "failure:2", "handling_context"),
+            graph.edges)
+        self.assertFalse(any(edge.kind == "recovered_value" for edge in graph.edges))
+        self.assertIn("resolve_failed: resolve", result.explain_incomplete(2))
+
+    def test_unhandled_resolve_does_not_record_recovery(self):
+        result = run("var x: Float = resolve div(1.0,0.0) {}")
+        self.assertEqual(result.value_recoveries, ())
+        self.assertEqual(
+            [step.kind for step in result.value_flow_steps],
+            ["builtin_result", "resolve_unhandled", "binding_write"])
+
+    def test_unrecovered_statement_handler_does_not_record_recovery(self):
+        result = run("""var x: Float = div(1.0,0.0)
+resolve x { DivideByZero { print<Int>(1) } }""")
+        self.assertEqual(result.value_recoveries, ())
+        self.assertEqual(result.failure_history[0].status, FailureStatus.UNRESOLVED)
+
+    def test_unrelated_successful_return_is_not_labelled_as_missing_value(self):
+        source = """
+sig ignore(Float) -> Float {
+    failure { DivideByZero, FloatOverflow, FloatUnderflow }
+}
+func ignore(p: Float) { return 10.0 }
+var x: Float = ignore(div(1.0, 0.0))
+"""
+        result = run(source)
+        self.assertEqual(len(result.failure_history), 1)
+        self.assertEqual(result.failure_history[0].status, FailureStatus.UNRESOLVED)
+        self.assertEqual(
+            [step.kind for step in result.value_flow_steps],
+            ["builtin_result", "argument", "parameter"])
+        self.assertEqual(result.incomplete_statements, ())
+        self.assertEqual(result.value_recoveries, ())
+        self.assertFalse(any(
+            edge.kind == "prevents_value" and edge.target.startswith("incomplete:")
+            for edge in result.causal_graph.edges))
+
+
 if __name__ == "__main__":
     unittest.main()
