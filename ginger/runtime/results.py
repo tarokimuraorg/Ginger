@@ -8,6 +8,7 @@ from .failures import FailureEvent, FailureStatus
 from .value_contract import ValueContractViolationSnapshot
 from .context import (CallFrame, IncompleteStatement, FailedValueUse,
                       ValueFlowStep, ValueRecovery, FailureInput)
+from .value_origin import ValueOrigin
 from ginger.core.failure_spec import FailureId, FailureSet
 
 
@@ -39,6 +40,7 @@ class EvalResult:
     cause_event_id: int | None = None
     # Diagnostic provenance only: not a Ginger value or semantic result.
     flow_id: int | None = field(default=None, compare=False)
+    value_origin: ValueOrigin | None = field(default=None, compare=False)
 
     def __post_init__(self):
         if not isinstance(self.value_result, (Value, NoValue)):
