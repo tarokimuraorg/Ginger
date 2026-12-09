@@ -206,6 +206,43 @@ non-semantic `Cell` metadata; this is *not* yet a full provenance chain of
 successful expressions, function arguments, or side effects. Missing source
 metadata remains missing rather than being guessed.
 
+## Bounded successful-value lineage (phase 6)
+
+A successful value may carry a small immutable `ValueOrigin` tree in
+interpreter metadata. It records how the value was produced by literals,
+successful builtins, function parameters/returns/calls, `resolve` replacement,
+and successful binding writes. **It does not carry any operand payload.**
+
+When a builtin produces an actual failure event, each recorded `FailureInput`
+captures the provenance snapshot of that operand. Only at that point is the
+tree materialized as `value_origin` nodes and `contributed_value` edges
+in the execution graph. `value_origin -> observed_input` uses
+`provided_value`. None of these relationships is a proven error cause.
+
+A successful binding write is assigned a **per-execution write ID**.
+This distinguishes two writes executed on the same source line or inside
+separate calls. The latest live `Cell` retains its compact provenance,
+rather than accumulating a permanent global log of every successful write.
+
+```ginger
+var a: Float = add<Float>(5.0, 10.0)
+var b: Float = mul<Float>(a, 2.0)
+var c: Float = div(b, 0.0)
+```
+
+On `DivideByZero`, `result.explain_failure(1)` can show that input `b`
+was last written by the multiplication, which itself consumed `a` from
+an earlier addition. This describes *data lineage*, not what caused the
+division-by-zero bug.
+
+**Boundedness is explicit:** each origin is capped at 5 levels and at most
+3 parent branches at a node. Truncation is reported in the diagnostic.
+Normal successful operations do not allocate global graph history entries,
+though their currently live values do carry this bounded metadata.
+This is not a complete instruction trace, and a truncated lineage must
+not be interpreted as exhaustive. Existing call/event history retention
+remains governed by the separate design discussion in Issue #114.
+
 ## Scope limits
 
 Source positions do not yet constitute a complete data-flow graph: ordinary
