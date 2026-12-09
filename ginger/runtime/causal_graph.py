@@ -8,7 +8,7 @@ call frame is not evidence that one failure caused another.
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
-from .context import CallFrame, IncompleteStatement
+from .context import CallFrame, IncompleteStatement, FailedValueUse
 from .failures import FailureEvent
 
 
@@ -18,6 +18,7 @@ class CausalNode:
     kind: str
     label: str
     status: str | None = None
+    source_pos: int | None = None
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,19 @@ class CausalGraph:
 
     nodes: tuple[CausalNode, ...]
     edges: tuple[CausalEdge, ...]
+    source_text: str | None = None
+
+    def source_location(self, pos: int | None) -> str | None:
+        """Resolve a character offset into a 1-based source line and column."""
+        if pos is None or self.source_text is None:
+            return None
+        if pos < 0 or pos > len(self.source_text):
+            return None
+        prefix = self.source_text[:pos]
+        line = prefix.count("\n") + 1
+        column = len(prefix.rsplit("\n", 1)[-1]) + 1
+        line_text = self.source_text.split("\n")[line - 1].strip()
+        return f"line {line}, column {column}: {line_text}"
 
     @classmethod
     def from_history(
@@ -44,6 +58,9 @@ class CausalGraph:
         call_frames: Mapping[int, CallFrame],
         failures: Iterable[FailureEvent],
         incomplete: Iterable[IncompleteStatement] = (),
+        *,
+        source_text: str | None = None,
+        failed_value_uses: Iterable[FailedValueUse] = (),
     ) -> "CausalGraph":
         calls = sorted(call_frames.values(), key=lambda frame: frame.call_id)
         events = sorted(failures, key=lambda event: event.event_id)
@@ -67,7 +84,8 @@ class CausalGraph:
             node_id = f"failure:{event.event_id}"
             nodes.append(CausalNode(
                 node_id, "failure",
-                f"{event.failure_id.value} at {event.origin}", event.status.value))
+                f"{event.failure_id.value} at {event.origin}",
+                event.status.value, event.source_pos))
             if event.call_id not in call_ids:
                 raise ValueError("failure references an unknown call frame")
             edges.append(CausalEdge(
@@ -85,7 +103,7 @@ class CausalGraph:
             nodes.append(CausalNode(
                 node_id, "incomplete_statement",
                 f"{statement.scope}[{statement.statement_index}] "
-                f"{statement.statement_kind}"))
+                f"{statement.statement_kind}", source_pos=statement.source_pos))
             edges.append(CausalEdge(
                 f"call:{statement.call_id}", node_id, "executes"))
             for event_id in dict.fromkeys(statement.related_event_ids):
@@ -95,7 +113,21 @@ class CausalGraph:
                         if event_id == statement.cause_event_id else "related_to")
                 edges.append(CausalEdge(f"failure:{event_id}", node_id, kind))
 
-        return cls(tuple(nodes), tuple(edges))
+        for ordinal, use in enumerate(failed_value_uses, start=1):
+            if use.call_id not in call_ids:
+                raise ValueError("failed value use references an unknown call frame")
+            if use.cause_event_id not in event_ids:
+                raise ValueError("failed value use references an unknown cause")
+            node_id = f"value_use:{ordinal}"
+            nodes.append(CausalNode(
+                node_id, "value_use", f"binding '{use.name}'",
+                source_pos=use.source_pos))
+            edges.append(CausalEdge(
+                f"call:{use.call_id}", node_id, "requires_value"))
+            edges.append(CausalEdge(
+                f"failure:{use.cause_event_id}", node_id, "prevents_value"))
+
+        return cls(tuple(nodes), tuple(edges), source_text)
 
     def call_path(self, event_id: int) -> tuple[CausalNode, ...]:
         """Call stack ending at an event (nesting, not proof of causation)."""
@@ -138,7 +170,8 @@ class CausalGraph:
             node_id = parents.get(node_id)
         return tuple(reversed(path))
 
-    def explain_failure(self, event_id: int, *, value_use: str | None = None) -> str:
+    def explain_failure(self, event_id: int, *, value_use: str | None = None,
+                        value_pos: int | None = None) -> str:
         """Explain an observed failure using only recorded evidence.
 
         The call path is execution context, not a causal dependency claim.
@@ -152,12 +185,18 @@ class CausalGraph:
             f"Failure #{event_id}: {failure.label} [{failure.status}]",
             f"  Call path: {calls}",
         ]
+        origin_location = self.source_location(failure.source_pos)
+        if origin_location:
+            lines.append(f"  Origin source: {origin_location}")
         if len(lineage) > 1:
             lines.append(
                 "  Explicit cause chain: "
                 + " -> ".join(node.node_id for node in lineage))
         if value_use is not None:
             lines.append(f"  Value required at: {value_use}")
+        use_location = self.source_location(value_pos)
+        if use_location:
+            lines.append(f"  Value source: {use_location}")
         return "\n".join(lines)
 
     def explain_incomplete(self, ordinal: int) -> str:
@@ -174,13 +213,30 @@ class CausalGraph:
             if len(direct) != 1:
                 raise ValueError("incomplete statement has multiple direct causes")
             event_id = int(direct[0].split(":")[1])
-            return self.explain_failure(event_id, value_use=statement.label)
+            return self.explain_failure(
+                event_id, value_use=statement.label, value_pos=statement.source_pos)
         related = [edge.source for edge in self.edges
                    if edge.target == node_id and edge.kind == "related_to"]
         return (f"Missing value at: {statement.label}\n"
                 "  Direct cause: not recorded\n"
                 "  Related events (not necessarily causal): "
                 + (", ".join(related) if related else "none"))
+
+    def explain_value_use(self, ordinal: int) -> str:
+        """Trace one failed read back to its recorded direct failure."""
+        node_id = f"value_use:{ordinal}"
+        uses = {node.node_id: node for node in self.nodes
+                if node.kind == "value_use"}
+        if node_id not in uses:
+            raise KeyError(ordinal)
+        edges = [edge for edge in self.edges
+                 if edge.target == node_id and edge.kind == "prevents_value"]
+        if len(edges) != 1:
+            raise ValueError("failed value use must have exactly one cause")
+        event_id = int(edges[0].source.split(":")[1])
+        node = uses[node_id]
+        return self.explain_failure(
+            event_id, value_use=node.label, value_pos=node.source_pos)
 
     def to_dot(self) -> str:
         """Export a Graphviz DOT map, without requiring Graphviz at runtime."""
@@ -190,6 +246,9 @@ class CausalGraph:
         lines = ["digraph GingerExecution {"]
         for node in self.nodes:
             label = node.label + (f" [{node.status}]" if node.status else "")
+            location = self.source_location(node.source_pos)
+            if location is not None:
+                label += "\\n" + location
             lines.append(f"  {quoted(node.node_id)} [label={quoted(label)}];")
         for edge in self.edges:
             lines.append(
