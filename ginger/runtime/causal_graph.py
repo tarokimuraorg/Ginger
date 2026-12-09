@@ -397,9 +397,15 @@ class CausalGraph:
         origin_location = self.source_location(failure.source_pos)
         if origin_location:
             lines.append(f"  Origin source: {origin_location}")
+        # Build the incoming index once, rather than rescanning the entire
+        # execution graph for every node of each bounded value lineage.
+        incoming: dict[tuple[str, str], list[str]] = {}
+        for edge in self.edges:
+            if edge.kind in ("used_as_input", "last_write_site",
+                             "provided_value", "contributed_value"):
+                incoming.setdefault((edge.kind, edge.target), []).append(edge.source)
         inputs = sorted(
-            (edge.source for edge in self.edges
-             if edge.target == f"failure:{event_id}" and edge.kind == "used_as_input"),
+            incoming.get(("used_as_input", f"failure:{event_id}"), ()),
             key=lambda node_id: int(node_id.split(":")[1]))
         if inputs:
             index = {node.node_id: node for node in self.nodes}
@@ -409,24 +415,21 @@ class CausalGraph:
                 use_location = self.source_location(node.source_pos)
                 lines.append("    " + node.label +
                              (f" at {use_location}" if use_location else ""))
-                write_sites = [edge.source for edge in self.edges
-                               if edge.target == input_id and edge.kind == "last_write_site"]
+                write_sites = incoming.get(("last_write_site", input_id), ())
                 for site in write_sites:
                     last_write_location = self.source_location(index[site].source_pos)
                     if last_write_location is not None:
                         lines.append(f"      Latest successful write: {last_write_location}")
                 # Display the recorded, bounded value lineage. These are
                 # contributing data sources, not proofs of a root cause.
-                sources = [edge.source for edge in self.edges
-                           if edge.target == input_id and edge.kind == "provided_value"]
+                sources = incoming.get(("provided_value", input_id), ())
                 def describe_origin(node_id: str, level: int):
                     origin_node = index[node_id]
                     location = self.source_location(origin_node.source_pos)
                     lines.append("      " + "  " * level + origin_node.label
                                  + (f" at {location}" if location else ""))
-                    for edge in self.edges:
-                        if edge.target == node_id and edge.kind == "contributed_value":
-                            describe_origin(edge.source, level + 1)
+                    for parent in incoming.get(("contributed_value", node_id), ()):
+                        describe_origin(parent, level + 1)
                 for source_id in sources:
                     lines.append("      Value lineage (bounded, not causal blame):")
                     describe_origin(source_id, 0)
