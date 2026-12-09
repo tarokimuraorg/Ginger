@@ -52,6 +52,15 @@ class IncompleteStatement:
     related_event_ids: tuple[int, ...]
     # A direct NoValue cause; other related events are not necessarily causal.
     cause_event_id: int | None = None
+    source_pos: int | None = None
+
+
+@dataclass(frozen=True)
+class FailedValueUse:
+    call_id: int
+    name: str
+    cause_event_id: int
+    source_pos: int | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +79,7 @@ class RuntimeContext:
     """
 
     def __init__(self):
+        self.source_text: str | None = None
         self.last_value_contract_violation: ValueContractViolation | None = None
         self.last_contract_violation: FailureContractViolation | None = None
         self._thunk_handles: dict[ThunkHandle, _HandleEntry] = {}
@@ -78,6 +88,7 @@ class RuntimeContext:
         self._events: dict[int, FailureEvent] = {}
         self._calls: dict[int, CallFrame] = {}
         self._incomplete_statements: list[IncompleteStatement] = []
+        self._failed_value_uses: list[FailedValueUse] = []
         self._binding_writes: dict[tuple[int, str], BindingWrite] = {}
         self._handler_writes = {}
         self._current_call: ContextVar[int | None] = ContextVar("ginger_current_call", default=None)
@@ -149,7 +160,8 @@ class RuntimeContext:
 
     def record_incomplete(self, call_id: int, scope: str, index: int,
                           kind: str, event_ids: tuple[int, ...],
-                          *, cause_event_id: int | None = None) -> None:
+                          *, cause_event_id: int | None = None,
+                          source_pos: int | None = None) -> None:
         self.get_call(call_id)
         if not event_ids:
             raise ValueError("incomplete statement requires a failure cause")
@@ -158,7 +170,19 @@ class RuntimeContext:
         if cause_event_id is not None and cause_event_id not in event_ids:
             raise ValueError("direct cause must be a related event")
         self._incomplete_statements.append(IncompleteStatement(
-            call_id, scope, index, kind, tuple(event_ids), cause_event_id))
+            call_id, scope, index, kind, tuple(event_ids), cause_event_id, source_pos))
+
+    @property
+    def failed_value_uses(self) -> tuple[FailedValueUse, ...]:
+        return tuple(self._failed_value_uses)
+
+    def record_failed_value_use(self, call_id: int, name: str,
+                                cause_event_id: int, *, source_pos: int | None = None) -> int:
+        self.get_call(call_id)
+        self.get_event(cause_event_id)
+        self._failed_value_uses.append(
+            FailedValueUse(call_id, name, cause_event_id, source_pos))
+        return len(self._failed_value_uses)
 
     @property
     def next_event_id(self) -> int:
@@ -177,7 +201,8 @@ class RuntimeContext:
         """Read-only snapshot of recorded runtime relationships."""
         from .causal_graph import CausalGraph
         return CausalGraph.from_history(
-            self.call_frames, self.failure_history, self.incomplete_statements)
+            self.call_frames, self.failure_history, self.incomplete_statements,
+            source_text=self.source_text, failed_value_uses=self.failed_value_uses)
 
     @property
     def call_frames(self) -> Mapping[int, CallFrame]:
@@ -202,10 +227,10 @@ class RuntimeContext:
         return frame
 
     def register_failure(self, failure_id: FailureId, *, origin: str,
-                         call_id: int) -> FailureEvent:
+                         call_id: int, source_pos: int | None = None) -> FailureEvent:
         self.get_call(call_id)
         event = FailureEvent(self._next_event_id, failure_id, origin, call_id,
-                             caused_by=self._handling_event.get())
+                             caused_by=self._handling_event.get(), source_pos=source_pos)
         self._events[event.event_id] = event
         self._next_event_id += 1
         self.add_pending(call_id, event.event_id)
