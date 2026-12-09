@@ -497,5 +497,90 @@ var x: Float = ignore(div(1.0, 0.0))
             for edge in result.causal_graph.edges))
 
 
+class ObservedSuccessfulInputTests(unittest.TestCase):
+    def test_failed_builtin_links_its_normal_operands_without_claiming_cause(self):
+        source = """var a: Float = add<Float>(5.0, 10.0)
+var b: Float = div(a, 0.0)"""
+        result = run(source)
+        self.assertEqual(len(result.failure_history), 1)
+        self.assertEqual(len(result.failure_inputs), 2)
+        first, second = result.failure_inputs
+        self.assertEqual((first.failure_event_id, first.argument_index), (1, 1))
+        self.assertEqual((first.kind, first.label), ("binding", "a"))
+        self.assertEqual(first.use_pos, source.index("div(a,") + 4)
+        self.assertEqual(first.last_write_pos, source.index("var a:"))
+        self.assertEqual((second.kind, second.label), ("expression", "FloatLit"))
+        self.assertIsNone(second.last_write_pos)
+        graph = result.causal_graph
+        self.assertIn(
+            CausalEdge("input:1", "failure:1", "used_as_input"), graph.edges)
+        self.assertIn(
+            CausalEdge("write_site:1", "input:1", "last_write_site"), graph.edges)
+        self.assertNotIn(
+            CausalEdge("input:1", "failure:1", "causes"), graph.edges)
+        diagnostic = result.explain_failure(1)
+        self.assertIn("Observed inputs (not proven causes):", diagnostic)
+        self.assertIn("arg 1: binding a", diagnostic)
+        self.assertIn("Latest successful write: line 1, column 1", diagnostic)
+        self.assertIn("line 2, column 20", diagnostic)
+
+    def test_failure_input_points_to_latest_successful_assignment_not_declaration(self):
+        source = """var a: Float = 1.0
+a = 3.0
+var b: Float = div(a,0.0)"""
+        result = run(source)
+        self.assertEqual(result.failure_inputs[0].last_write_pos, source.index("a = 3.0"))
+        text = result.explain_failure(1)
+        self.assertIn("Latest successful write: line 2, column 1", text)
+        self.assertNotIn("Latest successful write: line 1, column 1", text)
+
+    def test_repeated_failure_events_keep_independent_operand_snapshots(self):
+        source = """sig risky(Float) -> Float {
+    failure { DivideByZero, FloatOverflow, FloatUnderflow }
+}
+func risky(p: Float) { return div(p, 0.0) }
+var a: Float = 1.0
+var b: Float = risky(a)
+var c: Float = risky(a)"""
+        result = run(source)
+        self.assertEqual(len(result.failure_history), 2)
+        self.assertEqual(len(result.failure_inputs), 4)
+        self.assertEqual(
+            [operand.failure_event_id for operand in result.failure_inputs],
+            [1, 1, 2, 2])
+        self.assertEqual(
+            [operand.label for operand in result.failure_inputs],
+            ["p", "FloatLit", "p", "FloatLit"])
+        graph = result.causal_graph
+        self.assertIn(CausalEdge("input:1", "failure:1", "used_as_input"), graph.edges)
+        self.assertIn(CausalEdge("input:3", "failure:2", "used_as_input"), graph.edges)
+        self.assertNotIn(CausalEdge("input:1", "failure:2", "used_as_input"), graph.edges)
+        self.assertEqual(result.failure_inputs[0].last_write_pos, None)
+
+    def test_successful_computations_do_not_accumulate_input_events(self):
+        result = run("""var a: Float = add<Float>(1.0, 2.0)
+var b: Float = mul<Float>(a, 3.0)""")
+        self.assertEqual(result.failure_history, ())
+        self.assertEqual(result.failure_inputs, ())
+
+    def test_failure_input_validation_does_not_cross_call_boundaries(self):
+        context = RuntimeContext()
+        first = context.create_call("first")
+        second = context.create_call("second")
+        event = context.register_failure(
+            FailureId.IntegerOverflow, origin="add", call_id=first.call_id)
+        with self.assertRaisesRegex(ValueError, "different call"):
+            context.record_failure_input(second.call_id, event.event_id, 1, "binding", "x")
+        with self.assertRaisesRegex(ValueError, "positive"):
+            context.record_failure_input(first.call_id, event.event_id, 0, "binding", "x")
+        self.assertEqual(context.failure_inputs, ())
+
+    def test_failed_builtin_input_history_does_not_copy_operand_values(self):
+        source = 'var secret: String = "private"\nvar x: Float = div(1.0,0.0)'
+        result = run(source)
+        self.assertEqual(len(result.failure_inputs), 2)
+        self.assertNotIn("private", repr(result.failure_inputs))
+
+
 if __name__ == "__main__":
     unittest.main()
