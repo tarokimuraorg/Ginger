@@ -7,7 +7,7 @@ from typing import Any, Mapping
 from .failures import FailureEvent, FailureStatus
 from .value_contract import ValueContractViolationSnapshot
 from .context import (CallFrame, IncompleteStatement, FailedValueUse,
-                      ValueFlowStep, ValueRecovery)
+                      ValueFlowStep, ValueRecovery, FailureInput)
 from ginger.core.failure_spec import FailureId, FailureSet
 
 
@@ -89,6 +89,7 @@ class ExecutionResult:
     source_text: str | None = field(default=None, repr=False, compare=False)
     value_flow_steps: tuple[ValueFlowStep, ...] = field(default=(), compare=False)
     value_recoveries: tuple[ValueRecovery, ...] = field(default=(), compare=False)
+    failure_inputs: tuple[FailureInput, ...] = field(default=(), compare=False)
 
     def __post_init__(self):
         object.__setattr__(self, "environment", MappingProxyType(dict(self.environment)))
@@ -97,6 +98,7 @@ class ExecutionResult:
         object.__setattr__(self, "failed_value_uses", tuple(self.failed_value_uses))
         object.__setattr__(self, "value_flow_steps", tuple(self.value_flow_steps))
         object.__setattr__(self, "value_recoveries", tuple(self.value_recoveries))
+        object.__setattr__(self, "failure_inputs", tuple(self.failure_inputs))
         object.__setattr__(self, "call_frames", MappingProxyType(dict(self.call_frames)))
 
     @classmethod
@@ -108,7 +110,8 @@ class ExecutionResult:
                    ContractViolationSnapshot.from_violation(violation) if violation else None,
                    ValueContractViolationSnapshot.from_violation(value_violation) if value_violation else None,
                    context.failed_value_uses, context.source_text,
-                   context.value_flow_steps, context.value_recoveries)
+                   context.value_flow_steps, context.value_recoveries,
+                   context.failure_inputs)
 
     @property
     def unresolved_events(self) -> tuple[FailureEvent, ...]:
@@ -122,7 +125,8 @@ class ExecutionResult:
         return CausalGraph.from_history(
             self.call_frames, self.failure_history, self.incomplete_statements,
             source_text=self.source_text, failed_value_uses=self.failed_value_uses,
-            value_flow_steps=self.value_flow_steps, value_recoveries=self.value_recoveries)
+            value_flow_steps=self.value_flow_steps, value_recoveries=self.value_recoveries,
+            failure_inputs=self.failure_inputs)
 
     def explain_failure(self, event_id: int) -> str:
         """Human-readable trace for one recorded failure event."""
