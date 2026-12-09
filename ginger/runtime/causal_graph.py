@@ -5,7 +5,9 @@ different relationships. In particular, chronological proximity or a shared
 call frame is not evidence that one failure caused another.
 """
 
+from bisect import bisect_right
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Iterable, Mapping
 
 from .context import CallFrame, IncompleteStatement, FailedValueUse
@@ -40,17 +42,33 @@ class CausalGraph:
     edges: tuple[CausalEdge, ...]
     source_text: str | None = None
 
+    @cached_property
+    def _source_lines(self) -> tuple[str, ...]:
+        return tuple((self.source_text or "").split("\n"))
+
+    @cached_property
+    def _line_starts(self) -> tuple[int, ...]:
+        starts = [0]
+        for line in self._source_lines[:-1]:
+            starts.append(starts[-1] + len(line) + 1)
+        return tuple(starts)
+
     def source_location(self, pos: int | None) -> str | None:
-        """Resolve a character offset into a 1-based source line and column."""
+        """Resolve character offsets with indexed lines and bounded excerpts."""
         if pos is None or self.source_text is None:
             return None
         if pos < 0 or pos > len(self.source_text):
             return None
-        prefix = self.source_text[:pos]
-        line = prefix.count("\n") + 1
-        column = len(prefix.rsplit("\n", 1)[-1]) + 1
-        line_text = self.source_text.split("\n")[line - 1].strip()
-        return f"line {line}, column {column}: {line_text}"
+        line_index = bisect_right(self._line_starts, pos) - 1
+        column = pos - self._line_starts[line_index] + 1
+        line_text = self._source_lines[line_index].rstrip("\r")
+        if len(line_text) > 160:
+            # Long source lines should not expand diagnosis text without bound.
+            start = min(max(column - 41, 0), len(line_text) - 160)
+            snippet = line_text[start:start + 160]
+            line_text = ("..." if start else "") + snippet + (
+                "..." if start + 160 < len(self._source_lines[line_index].rstrip("\r")) else "")
+        return f"line {line_index + 1}, column {column}: {line_text.strip()}"
 
     @classmethod
     def from_history(
@@ -73,7 +91,8 @@ class CausalGraph:
 
         for frame in calls:
             node_id = f"call:{frame.call_id}"
-            nodes.append(CausalNode(node_id, "call", frame.function_name))
+            nodes.append(CausalNode(
+                node_id, "call", frame.function_name, source_pos=frame.source_pos))
             if frame.parent_call_id is not None:
                 if frame.parent_call_id not in call_ids:
                     raise ValueError("call frame references an unknown parent")
@@ -199,6 +218,10 @@ class CausalGraph:
             f"Failure #{event_id}: {failure.label} [{failure.status}]",
             f"  Call path: {calls}",
         ]
+        for frame in path[:-1]:
+            call_location = self.source_location(frame.source_pos)
+            if call_location:
+                lines.append(f"  Called {frame.label} at: {call_location}")
         origin_location = self.source_location(failure.source_pos)
         if origin_location:
             lines.append(f"  Origin source: {origin_location}")
