@@ -61,6 +61,7 @@ class UninitializedBinding:
     related_event_ids: tuple[int, ...]
     cause_event_id: int
     parameter_call_id: int | None = None
+    flow_id: int | None = None
 
 Binding = Cell | UninitializedBinding
 
