@@ -23,7 +23,8 @@ _OPERAND_TYPES = {
 def invoke_builtin(implementation: str, args: list[Any], contract: FailureSet,
                    context: RuntimeContext, call_id: int, *, return_type: TypeRef,
                    parameter_types: tuple[TypeRef, ...] | None = None,
-                   comparison_projection: str | None = None) -> EvalResult:
+                   comparison_projection: str | None = None,
+                   source_pos: int | None = None) -> EvalResult:
     """Invoke prepared values and register failures from this invocation only.
 
     Supplying concrete parameter_types selects the formal extension boundary.
@@ -52,7 +53,8 @@ def invoke_builtin(implementation: str, args: list[Any], contract: FailureSet,
                 violating_call_id=call_id,
                 violating_function_or_builtin=implementation,
                 declared_contract=contract, boundary_kind="builtin")
-        event = context.register_failure(failure.fid, origin=implementation, call_id=call_id)
+        event = context.register_failure(
+            failure.fid, origin=implementation, call_id=call_id, source_pos=source_pos)
         return EvalResult(NoValue(), (event.event_id,), event.event_id)
     try:
         if comparison_projection is not None:
