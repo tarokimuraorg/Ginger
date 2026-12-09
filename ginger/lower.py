@@ -21,7 +21,7 @@ def lower_program(prog: Program) -> Program:
     new_items: List[TopLevel] = []
     for it in prog.items:
         new_items.append(lower_toplevel(it))
-    return Program(items=new_items)
+    return Program(items=new_items, source_text=prog.source_text)
 
 def lower_toplevel(it: TopLevel) -> TopLevel:
     
@@ -36,9 +36,9 @@ def lower_toplevel(it: TopLevel) -> TopLevel:
                       for h in it.handlers],
         )
     if isinstance(it, VarDecl):
-        return VarDecl(mutable=it.mutable, typ=it.typ, name=it.name, expr=lower_expr(it.expr))
+        return replace(it, expr=lower_expr(it.expr))
     if isinstance(it, AssignStmt):
-        return AssignStmt(name=it.name, expr=lower_expr(it.expr))
+        return replace(it, expr=lower_expr(it.expr))
     
     # func bodies
     if isinstance(it, FuncDecl):
@@ -58,15 +58,15 @@ def lower_block(b: BlockStmt) -> BlockStmt:
     for st in b.stmts:
     
         if isinstance(st, (ReturnStmt, HandlerReturnStmt)):
-            out.append(type(st)(expr=lower_expr(st.expr)))
+            out.append(replace(st, expr=lower_expr(st.expr)))
         elif isinstance(st, ResolveStmt):
             out.append(lower_toplevel(st))
         elif isinstance(st, ExprStmt):
             out.append(ExprStmt(expr=lower_expr(st.expr)))
         elif isinstance(st, VarDecl):
-            out.append(VarDecl(mutable=st.mutable, typ=st.typ, name=st.name, expr=lower_expr(st.expr)))
+            out.append(replace(st, expr=lower_expr(st.expr)))
         elif isinstance(st, AssignStmt):
-            out.append(AssignStmt(name=st.name, expr=lower_expr(st.expr)))
+            out.append(replace(st, expr=lower_expr(st.expr)))
         else:
             out.append(st)
     
@@ -82,6 +82,7 @@ def lower_expr(e: Expr) -> Expr:
             args=[PosArg(lower_expr(e.operand))],
             arg_style="pos",
             from_operator=True,
+            source_pos=e.source_pos,
         )
     
     if isinstance(e, BinaryExpr):
@@ -100,6 +101,7 @@ def lower_expr(e: Expr) -> Expr:
             args=[PosArg(left), PosArg(right)],
             arg_style="pos",
             from_operator=True,
+            source_pos=e.source_pos,
         )
     
     # CallExpr の引数も再帰的に lower（ネストした演算を潰す）
