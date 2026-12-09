@@ -50,6 +50,8 @@ class IncompleteStatement:
     statement_index: int
     statement_kind: str
     related_event_ids: tuple[int, ...]
+    # A direct NoValue cause; other related events are not necessarily causal.
+    cause_event_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -146,14 +148,17 @@ class RuntimeContext:
         return tuple(self._incomplete_statements)
 
     def record_incomplete(self, call_id: int, scope: str, index: int,
-                          kind: str, event_ids: tuple[int, ...]) -> None:
+                          kind: str, event_ids: tuple[int, ...],
+                          *, cause_event_id: int | None = None) -> None:
         self.get_call(call_id)
         if not event_ids:
             raise ValueError("incomplete statement requires a failure cause")
         for event_id in event_ids:
             self.get_event(event_id)
+        if cause_event_id is not None and cause_event_id not in event_ids:
+            raise ValueError("direct cause must be a related event")
         self._incomplete_statements.append(IncompleteStatement(
-            call_id, scope, index, kind, tuple(event_ids)))
+            call_id, scope, index, kind, tuple(event_ids), cause_event_id))
 
     @property
     def next_event_id(self) -> int:
