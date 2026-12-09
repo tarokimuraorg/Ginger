@@ -72,14 +72,38 @@ def substitute_contract(contract: FailureContract, bindings, typegroups) -> Fail
 
 
 def uncovered_contract(inferred: FailureContract, declared: FailureContract, typegroups) -> FailureContract:
+    def type_from_key(key):
+        if isinstance(key, str):
+            return TypeRef(key)
+        name, args = key
+        return TypeRef(name, tuple(type_from_key(part) for part in args))
+
+    def matches_declaration(other, inferred_clause, concrete_key):
+        if other.type_var == inferred_clause.type_var:
+            return other.matches(concrete_key, typegroups)
+        # A structural declaration such as "IOErr when Box<U> in Boxes"
+        # can cover a precise CandidateFailure(IOErr, U, Int) when
+        # Box<Int> belongs to Boxes. Only a fully determined subject may
+        # discharge the inferred candidate.
+        if (isinstance(inferred_clause, CandidateFailure)
+                and isinstance(inferred_clause.type_var, str)
+                and isinstance(other.type_var, TypeRef)):
+            subject = bind_type(other.type_var, {
+                inferred_clause.type_var: type_from_key(concrete_key)
+            })
+            if not contains_variable(subject):
+                return other.matches(type_identity_key(subject), typegroups)
+        return False
+
     def covered(clause):
         if clause.failure_id in declared.unconditional or clause in declared.conditional:
             return True
         subjects = ((clause.concrete_type,) if isinstance(clause, CandidateFailure)
                     else typegroups[clause.group_name])
         declarations = [other for other in declared.conditional
-                        if other.failure_id == clause.failure_id and other.type_var == clause.type_var]
-        return all(any(other.matches(key, typegroups) for other in declarations) for key in subjects)
+                        if other.failure_id == clause.failure_id]
+        return all(any(matches_declaration(other, clause, key)
+                       for other in declarations) for key in subjects)
 
     return FailureContract(
         inferred.unconditional - declared.unconditional,
