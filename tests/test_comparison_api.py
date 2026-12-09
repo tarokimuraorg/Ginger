@@ -407,7 +407,7 @@ class ComparisonApiTests(unittest.TestCase):
     def test_structural_box_condition_respects_inner_variable_bounds(self):
         """Issue #107: a group of Box<Int> cannot match Box<U> when U is Float."""
         source = (
-            "type Box<T> typegroup Boxes { Box<Int> } "
+            "type Box<T>\n typegroup Boxes { Box<Int> } "
             "typegroup Floats { Float } typegroup Integers { Int } "
             "sig inner<T>() -> Int { failure { IOErr when T in Boxes } } "
             "func inner() { return 1 } "
