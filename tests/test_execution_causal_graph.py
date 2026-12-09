@@ -351,5 +351,103 @@ var x: Float = outer()"""
 
 
 
+class MissingValueFlowTests(unittest.TestCase):
+    def test_simple_missing_value_is_traced_to_binding_write(self):
+        result = run("var x: Float = div(1.0, 0.0)")
+        self.assertEqual(
+            [(step.kind, step.label) for step in result.value_flow_steps],
+            [("builtin_result", "div"), ("binding_write", "x")])
+        graph = result.causal_graph
+        self.assertIn(
+            CausalEdge("failure:1", "flow:1", "starts_missing_flow"),
+            graph.edges)
+        self.assertIn(
+            CausalEdge("flow:1", "flow:2", "propagates_to"), graph.edges)
+        self.assertIn(
+            CausalEdge("flow:2", "incomplete:1", "reported_missing_at"),
+            graph.edges)
+        self.assertIn("Missing-value route:", result.explain_incomplete(1))
+
+    def test_missing_value_is_passed_through_function_argument_and_return(self):
+        source = """
+sig relay(p: Float) -> Float {
+    failure { DivideByZero, FloatOverflow, FloatUnderflow }
+}
+func relay(p: Float) { return p }
+var x: Float = relay(div(1.0, 0.0))
+"""
+        result = run(source)
+        self.assertEqual(len(result.failure_history), 1)
+        kinds = [step.kind for step in result.value_flow_steps]
+        self.assertEqual(
+            kinds,
+            ["builtin_result", "argument", "parameter", "parameter_read",
+             "return", "function_result", "call_result", "binding_write"])
+        graph = result.causal_graph
+        self.assertEqual(
+            [node.label for node in graph.flow_path(len(kinds))],
+            [f"{step.kind}: {step.label}" for step in result.value_flow_steps])
+        self.assertIn("parameter: p", result.explain_incomplete(2))
+        self.assertIn("call_result: relay", result.explain_incomplete(2))
+
+    def test_skipped_builtin_does_not_run_after_missing_argument(self):
+        result = run("var x: Float = add<Float>(div(1.0,0.0), 2.0)")
+        self.assertEqual(len(result.failure_history), 1)
+        self.assertEqual(
+            [step.kind for step in result.value_flow_steps],
+            ["builtin_result", "skipped_builtin", "binding_write"])
+        self.assertIn("skipped_builtin: add", result.explain_incomplete(1))
+
+    def test_failed_read_trace_includes_missing_value_route(self):
+        from ginger.errors import EvalError
+        with self.assertRaises(EvalError) as caught:
+            run("var x: Float = div(1.0,0.0)\nprint<Float>(x)")
+        text = caught.exception.causal_trace
+        self.assertIn("Missing-value route:", text)
+        self.assertIn("builtin_result: div", text)
+        self.assertIn("binding_write: x", text)
+
+    def test_expression_resolve_records_only_replacement_value(self):
+        result = run("""var x: Float = resolve div(1.0,0.0) {
+    DivideByZero { return 5.0 }
+}""")
+        self.assertEqual(result.failure_history[0].status, FailureStatus.RESOLVED)
+        self.assertEqual(len(result.value_recoveries), 1)
+        graph = result.causal_graph
+        self.assertIn(
+            CausalEdge("failure:1", "recovery:1", "recovered_value"), graph.edges)
+        self.assertIn(
+            CausalEdge("flow:1", "recovery:1", "replaced_by"), graph.edges)
+        description = result.explain_recovery(1)
+        self.assertIn("Value recovery #1: expression: resolve", description)
+        self.assertIn("Resolve source: line 1, column 16", description)
+        self.assertIn("Missing-value route:", description)
+        self.assertEqual(result.value_flow_steps[0].kind, "builtin_result")
+        with self.assertRaises(KeyError):
+            result.explain_recovery(2)
+
+    def test_binding_resolve_records_only_successful_replacement(self):
+        result = run("""var x: Float = div(1.0,0.0)
+resolve x { DivideByZero { x = 5.0 } }""")
+        self.assertEqual(result.failure_history[0].status, FailureStatus.RESOLVED)
+        self.assertEqual(len(result.value_recoveries), 1)
+        self.assertEqual(result.value_recoveries[0].kind, "binding")
+        graph = result.causal_graph
+        self.assertIn(
+            CausalEdge("flow:2", "recovery:1", "replaced_by"), graph.edges)
+        self.assertIn("Resolve source: line 2, column 1", result.explain_recovery(1))
+
+    def test_successful_calls_have_no_missing_value_traffic(self):
+        result = run("var x: Int = add<Int>(1,2)")
+        self.assertEqual(result.value_flow_steps, ())
+        self.assertEqual(result.value_recoveries, ())
+
+    def test_provenance_is_not_part_of_evalresult_equality(self):
+        from ginger.runtime.results import EvalResult, NoValue
+        a = EvalResult(NoValue(), (1,), 1, flow_id=3)
+        b = EvalResult(NoValue(), (1,), 1, flow_id=4)
+        self.assertEqual(a, b)
+
+
 if __name__ == "__main__":
     unittest.main()
