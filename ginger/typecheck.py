@@ -10,7 +10,7 @@ from .symbols_builder import (build_symbols, thunk_result, normalize_types, Reso
                               _same_type, signature_contract, cmp_signature_contract, guarantee_satisfies, guarantee_method)
 from ginger.core.failure_spec import FailureId, FailureSet, EMPTY_FAILURES
 from ginger.core.failure_contract import (
-    CandidateFailure, FailureContract, substitute_contract, union_contracts, uncovered_contract,
+    CandidateFailure, FailureContract, contains_variable, substitute_contract, union_contracts, uncovered_contract,
 )
 from .diagnostics import Diagnostics
 
@@ -115,7 +115,7 @@ def _structural_member_bindings(subject, member, bindings=None):
     if subject.symbolic:
         return _structural_member_bindings(subject.name, member, bindings)
     if subject.sigtype_name is not None:
-        return None  # No structural inference for an opaque computation contract.
+        return None  # Caller must keep this opaque contract conservative.
     if isinstance(member, str):
         if subject.args or subject.name != member:
             return None
@@ -142,9 +142,7 @@ def _requirements_allow_bindings(requirements, bindings, syms):
             concrete = bind_type(subject, {
                 name: type_from_identity(key) for name, key in bindings.items()
             })
-            key = None if concrete.symbolic or any(
-                part.symbolic for part in concrete.args
-            ) else type_identity_key(concrete)
+            key = None if contains_variable(concrete) else type_identity_key(concrete)
         else:
             key = None
         if key is None:
@@ -195,6 +193,11 @@ def _conditional_declarations_cover_unconditional(failure_id, declared, requires
 def reachable_signature_contract(contract, requirements, syms):
     clauses = set()
     for clause in contract.conditional:
+        if isinstance(clause.type_var, TypeRef) and clause.type_var.sigtype_name is not None:
+            # A Thunk/SigType identity has an independent normalization path.
+            # Do not treat an unsupported match as proof of impossibility.
+            clauses.add(clause)
+            continue
         members = syms.typegroups[clause.group_name]
         candidates = {
             member: bindings for member in members
