@@ -371,6 +371,66 @@ class ComparisonApiTests(unittest.TestCase):
                             with self.assertRaisesRegex(TypecheckError, 'IOErr'):
                                 checked(source)
 
+    def test_direct_cmp_unconditional_effect_is_covered_by_all_reachable_types(self):
+        """Issue #106: caller-side conditional can cover a callee-wide failure."""
+        groups = ("typegroup OnlyInt { Int } typegroup OnlyFloat { Float } "
+                  "typegroup Numbers { Int, Float } ")
+        for restricted, clauses, accepted in (
+            ("OnlyInt", "IOErr when U in OnlyInt", True),
+            ("Numbers", "IOErr when U in OnlyInt", False),
+            ("Numbers", "IOErr when U in OnlyInt, IOErr when U in OnlyFloat", True),
+            ("Numbers", "IOErr when U in Numbers", True),
+            ("OnlyInt", "IOErr when U in OnlyFloat", False),
+        ):
+            source = (
+                groups
+                + f"sig f<U>(U,U) -> Ordering {{ require U guarantees Ord "
+                  f"require U in {restricted} failure {{ {clauses} }} }} "
+                  "func f(a: U,b: U) { return cmp<U>(a,b) }")
+            with self.subTest(restricted=restricted, clauses=clauses), signature_failure("IOErr"):
+                if accepted:
+                    checked(source)
+                else:
+                    with self.assertRaisesRegex(TypecheckError, "IOErr"):
+                        checked(source)
+
+        # A condition on a different, unconstrained variable cannot be used
+        # to discharge the failure even when U itself is restricted to Int.
+        source = (groups
+                  + "sig f<U,V>(U,U) -> Ordering { require U guarantees Ord "
+                    "require U in OnlyInt require V in Numbers "
+                    "failure { IOErr when V in OnlyInt } } "
+                    "func f(a: U,b: U) { return cmp<U>(a,b) }")
+        with signature_failure("IOErr"), self.assertRaisesRegex(TypecheckError, "IOErr"):
+            checked(source)
+
+    def test_structural_box_condition_respects_inner_variable_bounds(self):
+        """Issue #107: a group of Box<Int> cannot match Box<U> when U is Float."""
+        source = (
+            "type Box<T> typegroup Boxes { Box<Int> } "
+            "typegroup Floats { Float } typegroup Integers { Int } "
+            "sig inner<T>() -> Int { failure { IOErr when T in Boxes } } "
+            "func inner() { return 1 } "
+            "sig outer<U>() -> Int { require U in Floats } "
+            "func outer() { return inner<Box<U>>() } "
+            "let x: Int = outer<Float>()")
+        checked(source)
+        # The opposite bound does allow the condition; it cannot be erased.
+        requiring = source.replace("require U in Floats", "require U in Integers")
+        with self.assertRaisesRegex(TypecheckError, "IOErr"):
+            checked(requiring.replace("outer<Float>()", "outer<Int>()"))
+        checked(requiring.replace("outer<Float>()", "outer<Int>()")
+                .replace("sig outer<U>() -> Int { require U in Integers }",
+                         "sig outer<U>() -> Int { require U in Integers "
+                         "failure { IOErr } }"))
+
+        # Nested constructors are matched structurally; text prefix matching
+        # would miss an impossible constraint or conflate Box<Int> with Box<Float>.
+        nested = source.replace("typegroup Boxes { Box<Int> }",
+                                "typegroup Boxes { Box<Box<Int>> }")
+        nested = nested.replace("Box<U>>()", "Box<Box<U>>>()")
+        checked(nested)
+
     def test_inherited_cmp_signature_through_relay_and_thunk(self):
         condition = {'failure': 'IOErr', 'when': {'typevar': 'T', 'in': 'BoundedArithmetic'}}
         source = ('guarantee Child extends Ord {} impl Float guarantees Child {} '
