@@ -80,6 +80,7 @@ class RuntimeContext:
         self._handler_writes = {}
         self._current_call: ContextVar[int | None] = ContextVar("ginger_current_call", default=None)
         self._handling_event: ContextVar[int | None] = ContextVar("ginger_handling_event", default=None)
+        self._binding_recoveries: set[int] = set()
 
     @contextmanager
     def handler_binding_scope(self, target=None):
@@ -236,21 +237,27 @@ class RuntimeContext:
 
     def resolve(self, event_id: int) -> FailureEvent:
         event = self.get_event(event_id)
-        if event.status is FailureStatus.UNRESOLVED:
+        # The enclosing handler owns the final decision for its event.
+        if event.status is FailureStatus.UNRESOLVED and event_id not in self._binding_recoveries:
             event = replace(event, status=FailureStatus.RESOLVED)
             self._events[event_id] = event
             # Keep frame references as propagation history. Live pending is
             # obtained through unresolved_pending, using event status as truth.
         return event
 
-    def run_handler(self, event_id: int, handler):
+    def run_handler(self, event_id: int, handler, *, binding_recovery=False):
         """Run with cause attribution, without changing resolution status."""
         self.get_event(event_id)
+        owns_recovery = binding_recovery and event_id not in self._binding_recoveries
+        if owns_recovery:
+            self._binding_recoveries.add(event_id)
         token = self._handling_event.set(event_id)
         try:
             result = handler()
         finally:
             self._handling_event.reset(token)
+            if owns_recovery:
+                self._binding_recoveries.remove(event_id)
         return result
 
 
