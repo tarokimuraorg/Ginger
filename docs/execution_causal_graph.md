@@ -21,7 +21,8 @@ result = run("var x: Float = div(1.0, 0.0)")
 graph = result.causal_graph
 
 print([node.label for node in graph.call_path(1)])
-print([node.label for node in graph.cause_chain(1)])
+print([node.label for node in graph.cause_chain(1)])  # proven inter-failure causes only
+print([node.label for node in graph.handling_chain(1)])  # handler nesting, not causation
 print(graph.to_dot())
 
 # Readable diagnosis for the first failed value-producing statement
@@ -70,12 +71,19 @@ that execution.
 | --- | --- |
 | `calls` | A call frame nested under its caller |
 | `records_failure` | The call frame in which a failure originated |
-| `causes` | An explicit `FailureEvent.caused_by` reference |
+| `handling_context` | A failure occurred while handling another failure; **not proof of causation** |
 | `executes` | Call frame containing an incomplete statement |
 | `prevents_value` | The **direct** failure event that prevented the statement's value |
 | `related_to` | Another event referenced by that statement; **not** evidence of causation |
 
-Call nesting and chronology do **not** imply that one failure caused another.
+Call nesting, handler nesting, and chronology do **not** imply that one failure
+caused another. The existing runtime sets `FailureEvent.caused_by` when a
+handler is active, which is a *control-flow context*, not evidence that the
+original failure caused the later operation to fail. The graph therefore
+exposes `handling_context` edges and `handling_chain()` separately from
+`cause_chain()`. At present there is no proven failure-to-failure causation
+record; `cause_chain(event_id)` contains only that event.
+
 Likewise, `related_event_ids` may include failures from successful
 subexpressions; only `cause_event_id` represents a direct missing-value cause.
 
@@ -83,8 +91,10 @@ subexpressions; only `cause_event_id` represents a direct missing-value cause.
 
 The parser retains character offsets for calls, operators, binding writes,
 and identifier reads; lowering preserves the source offset of arithmetic
-operators. Runtime failures record the **failing expression's** position, not
-only the builtin implementation name. Source locations are reported with
+operators. User-function call frames retain the caller's expression position,
+so nested call paths show the source position of each call. Runtime failures
+record the **failing expression's** position, not only the builtin
+implementation name. Source locations are reported with
 1-based line and column numbers and a short source-line excerpt.
 
 The graph now includes `value_use` nodes for attempted reads of a binding
@@ -109,7 +119,9 @@ read `EvalError.causal_trace` via the normal public `run` API.
 
 Directly constructed ASTs or host-injected failures may lack source text or
 offsets; these are reported *without* fabricated line/column positions.
-Each source offset is counted in Unicode characters, not UTF-8 bytes.
+Each source offset is counted in Unicode characters, not UTF-8 bytes. The
+source line excerpt is capped at 160 characters and centered near the
+recorded source location to keep diagnostics bounded.
 
 ## Scope limits
 
@@ -127,6 +139,10 @@ they are not guesses about the root bug inside the implementation.
   reflects its latest status, while an older graph remains a snapshot.
 - The graph does not claim to know which handler resolved an event: the current
   runtime retains status but not a dedicated handler-execution event.
+- Graph construction is on demand. The interpreter already retains all
+  `CallFrame` and `FailureEvent` snapshots, so memory usage still grows with
+  the number of calls and failures. This change does not claim to solve
+  unbounded execution-history retention.
 - The graph is *not* a complete instruction-by-instruction trace. Successful
   arithmetic operations and I/O effects are not represented unless existing
   runtime history explicitly records them.
