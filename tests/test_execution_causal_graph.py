@@ -449,6 +449,41 @@ resolve x { DivideByZero { x = 5.0 } }""")
             CausalEdge("flow:2", "recovery:1", "replaced_by"), graph.edges)
         self.assertIn("Resolve source: line 2, column 1", result.explain_recovery(1))
 
+    def test_binding_recovery_records_only_original_event_with_valid_final_value(self):
+        # A failure originating in the handler remains independent even when
+        # the last write to the recovered binding is a valid value.
+        result = run("""var x: Float = div(1.0,0.0)
+resolve x { DivideByZero {
+    x = div(2.0,0.0)
+    x = 5.0
+} }""")
+        self.assertEqual(
+            [event.status for event in result.failure_history],
+            [FailureStatus.RESOLVED, FailureStatus.UNRESOLVED])
+        self.assertEqual(len(result.value_recoveries), 1)
+        self.assertEqual(result.value_recoveries[0].failure_event_id, 1)
+        graph = result.causal_graph
+        self.assertIn(
+            CausalEdge("failure:1", "recovery:1", "recovered_value"),
+            graph.edges)
+        self.assertNotIn(
+            CausalEdge("failure:2", "recovery:1", "recovered_value"),
+            graph.edges)
+
+    def test_transient_success_before_final_novalue_is_not_recovery(self):
+        # PR #108: final binding state, not successful-write count, decides.
+        result = run("""var x: Float = div(1.0,0.0)
+resolve x { DivideByZero {
+    x = 5.0
+    x = div(2.0,0.0)
+} }""")
+        self.assertEqual(
+            [event.status for event in result.failure_history],
+            [FailureStatus.UNRESOLVED, FailureStatus.UNRESOLVED])
+        self.assertEqual(result.value_recoveries, ())
+        self.assertFalse(any(node.kind == "value_recovery"
+                             for node in result.causal_graph.nodes))
+
     def test_successful_calls_have_no_missing_value_traffic(self):
         result = run("var x: Int = add<Int>(1,2)")
         self.assertEqual(result.value_flow_steps, ())
