@@ -1,9 +1,11 @@
 # Execution causal graph (initial implementation)
 
 Status: experimental, read-only runtime diagnostics on the current Python
-interpreter. **This does not implement the proposed NoValue / resolve language
-changes.** It does not alter failure contracts, handler eligibility, evaluation
-order, or error behavior.
+interpreter, integrated with the existing main semantics from PR #108.
+Reading an uninitialized binding propagates `NoValue`; binding `resolve`
+recovers its original event only when the handler completes with a valid final
+binding value. The causal graph records these events without changing failure
+contracts, handler eligibility, evaluation order, or runtime semantics.
 
 ## Purpose
 
@@ -35,25 +37,25 @@ An incomplete statement diagnostic uses the recorded *direct* `cause_event_id`
 when available. If it is missing, the output explicitly says the direct cause
 was not recorded; it does not promote merely related failures to causes.
 
-### Fatal runtime errors
+### Missing values and fatal boundary violations
 
-Reading an uninitialized binding currently raises `EvalError`. That same
-exception now carries an optional `causal_trace` text field:
+An ordinary read of an uninitialized binding now propagates `NoValue` and
+does **not** raise `EvalError`. Query the incomplete-statement diagnostics
+or the individual failure event for the exact cause and observed route:
 
 ```python
-from ginger.errors import EvalError
 from ginger.pipeline import run
 
-try:
-    run("var x: Float = div(1.0, 0.0)\\nprint<Float>(x)")
-except EvalError as error:
-    print(error)                # original error message
-    print(error.causal_trace)   # exact recorded failure and call path
+result = run("var x: Float = div(1.0, 0.0)\\nprint<Float>(x)")
+print(result.explain_incomplete(2))
+print(result.explain_failure(1))
 ```
 
-The CLI prints this trace after the normal error. A fatal failure-contract
-violation with an event ID also prints a trace of the offending event.
-Existing exception types and runtime behavior remain unchanged.
+The CLI does not fabricate a fatal error for this missing read. A genuine
+`FailureContractViolation` with an event ID is still reported as a fatal
+boundary error, including the causal explanation. `EvalError.causal_trace`
+remains optional diagnostic metadata for actual fatal errors that have such
+runtime evidence.
 
 `to_dot()` returns text for Graphviz; Graphviz is not installed or executed by
 Ginger. Paths are immutable snapshots of the same execution, with IDs local to
@@ -97,14 +99,11 @@ record the **failing expression's** position, not only the builtin
 implementation name. Source locations are reported with
 1-based line and column numbers and a short source-line excerpt.
 
-The graph now includes `value_use` nodes for attempted reads of a binding
-that has no value. The observed edges are:
-
-- `call -> value_use` with `requires_value`: the execution frame in which
-  the read was attempted.
-- `failure -> value_use` with `prevents_value`: the **direct** NoValue cause
-  carried by that binding.
-
+The graph includes `value_flow` nodes for the read of a binding that has no
+value. For an ordinary missing read, `binding_read` observes the original
+failure ID and the identifier's exact source position; `propagates_to` links
+it to the previous missing-value step. When the value is passed onward, the
+last step is linked to the incomplete statement by `reported_missing_at`.
 For example:
 
 ```ginger
@@ -112,10 +111,11 @@ var x: Float = div(1.0, 0.0)
 print<Float>(x)
 ```
 
-The failed read raises the existing `EvalError`, whose `causal_trace`
-identifies the origin on line 1 and the attempted read on line 2. Inspect
-`RuntimeContext.causal_graph.explain_value_use(1)` in host-side tests, or
-read `EvalError.causal_trace` via the normal public `run` API.
+The second statement completes without a printed value and records a missing
+value trace. `result.explain_incomplete(2)` shows both the original failure
+location and the identifier transit on line 2. The diagnostic-only `value_use`
+API remains available for explicitly recorded failed-value-use evidence, but
+ordinary missing reads no longer generate fatal `value_use` records.
 
 Directly constructed ASTs or host-injected failures may lack source text or
 offsets; these are reported *without* fabricated line/column positions.
@@ -133,8 +133,10 @@ event ID and to the exact preceding transit step, if any.
 - `builtin_result`: a failed builtin returned `NoValue`.
 - `skipped_builtin`: a builtin was not invoked because an argument had no
   value. This does **not** claim the skipped builtin failed.
-- `argument` / `parameter` / `parameter_read`: a failed argument was
-  passed into a user function and consumed as a failed parameter.
+- `argument` / `parameter` / `parameter_read`: a missing argument was
+  passed into a user function and read from that parameter.
+- `binding_read`: an ordinary uninitialized binding was read and propagated
+  its existing `NoValue` without inventing a new failure.
 - `return` / `function_result` / `call_result`: a failed return passed
   across the function boundary and was received by its caller.
 - `force_argument` / `force_result`: a missing value affected a thunk
@@ -145,8 +147,8 @@ event ID and to the exact preceding transit step, if any.
 
 The resulting graph uses `starts_missing_flow` from the failure event to the
 first observed step, and `propagates_to` between steps. An incomplete statement
-can be linked by `reported_missing_at`, and a failed binding read by
-`attempted_use_at`. Existing `prevents_value` edges still identify the exact
+can be linked by `reported_missing_at`, and an explicitly recorded failed
+value use by `attempted_use_at`. Existing `prevents_value` edges still identify the exact
 direct failure cause. This is evidence about *where a missing value traveled*;
 not evidence about what caused the underlying arithmetic error.
 
@@ -266,8 +268,9 @@ they are not guesses about the root bug inside the implementation.
 - The graph is *not* a complete instruction-by-instruction trace. Successful
   arithmetic operations and I/O effects are not represented unless existing
   runtime history explicitly records them.
-- `MissingValueError` is a proposed future language change; currently the
-  graph uses existing incomplete statements and direct NoValue cause IDs.
+- A separate `MissingValueError` exception is not implemented. Ordinary
+  missing reads already propagate `NoValue`, and the graph uses incomplete
+  statements and direct cause IDs to explain the observed execution.
 
 Future versions can record handler invocation IDs, side-effect outcomes, and
 additional data-dependency edges without assigning failures to variable values
