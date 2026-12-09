@@ -511,7 +511,7 @@ class ComparisonApiTests(unittest.TestCase):
         # Opaque identity is nominal: different SigType names cannot match.
         distinct = source.replace(
             "typegroup Boxes { Box<Int, Thunk<Saved>> }",
-            "sigtype Other() -> Int { failure { Never } }\n"
+            "sigtype Other() -> Float { failure { Never } }\n"
             "typegroup Boxes { Box<Int, Thunk<Other>> }")
         checked(distinct)
 
