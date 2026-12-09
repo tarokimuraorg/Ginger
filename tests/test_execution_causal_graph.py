@@ -30,7 +30,7 @@ class ExecutionCausalGraphTests(unittest.TestCase):
         self.assertNotIn(
             CausalEdge("failure:1", "failure:2", "causes"), graph.edges)
 
-    def test_explicit_causation_is_not_inferred_from_timing(self):
+    def test_handler_context_is_not_mislabelled_as_causation(self):
         context = RuntimeContext()
         frame = context.create_call("handler")
         original = context.register_failure(
@@ -42,13 +42,17 @@ class ExecutionCausalGraphTests(unittest.TestCase):
 
         graph = ExecutionResult.from_context({}, context).causal_graph
         self.assertEqual(
-            [node.node_id for node in graph.cause_chain(created.event_id)],
+            [node.node_id for node in graph.handling_chain(created.event_id)],
             ["failure:1", "failure:3"])
         self.assertEqual(
-            [node.node_id for node in graph.cause_chain(independent.event_id)],
+            [node.node_id for node in graph.handling_chain(independent.event_id)],
             ["failure:2"])
-        self.assertIn(CausalEdge("failure:1", "failure:3", "causes"), graph.edges)
-        self.assertNotIn(CausalEdge("failure:2", "failure:3", "causes"), graph.edges)
+        self.assertIn(CausalEdge("failure:1", "failure:3", "handling_context"), graph.edges)
+        self.assertEqual(
+            [node.node_id for node in graph.cause_chain(created.event_id)],
+            ["failure:3"])
+        self.assertNotIn(CausalEdge("failure:1", "failure:3", "causes"), graph.edges)
+        self.assertNotIn(CausalEdge("failure:2", "failure:3", "handling_context"), graph.edges)
 
     def test_incomplete_statement_distinguishes_direct_cause_from_related_events(self):
         context = RuntimeContext()
@@ -178,7 +182,7 @@ var result: Float = f()
         self.assertIn("uninitialized binding 'x'", stream.getvalue())
         self.assertIn("Failure #1: DivideByZero", stream.getvalue())
 
-    def test_cause_chain_diagnostic_only_uses_explicit_links(self):
+    def test_handler_context_diagnostic_does_not_claim_causation(self):
         context = RuntimeContext()
         frame = context.create_call("calculate")
         root = context.register_failure(
@@ -188,7 +192,10 @@ var result: Float = f()
         child = context.run_handler(root.event_id, lambda: context.register_failure(
             FailureId.IOErr, origin="io", call_id=frame.call_id))
         text = ExecutionResult.from_context({}, context).explain_failure(child.event_id)
-        self.assertIn("Explicit cause chain: failure:1 -> failure:3", text)
+        self.assertIn(
+            "Handling context (not a causal claim): failure:1 -> failure:3",
+            text)
+        self.assertNotIn("Explicit cause chain:", text)
         self.assertNotIn("failure:2", text)
 
 
