@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from ginger.core.failure_spec import FailureId
 
@@ -26,6 +26,7 @@ class FailureEvent:
     call_id: int
     status: FailureStatus = FailureStatus.UNRESOLVED
     caused_by: int | None = None
+    source_pos: int | None = field(default=None, compare=False)
 
     def __post_init__(self):
         object.__setattr__(self, "failure_id", FailureId(self.failure_id))

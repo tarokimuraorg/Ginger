@@ -1,3 +1,4 @@
+from dataclasses import replace
 from typing import List, Optional, Tuple
 from .numeric import INT_MIN, INT_MAX, INT64_MIN, INT64_MAX
 from .errors import TypecheckError
@@ -536,6 +537,7 @@ class Parser:
     # ---- let/var decl ----
     def parse_let_var_decl(self, mutable: bool) -> VarDecl:
 
+        start = self.cur().pos
         if mutable:
             self.eat("KW", "var")
         else:
@@ -547,16 +549,17 @@ class Parser:
         self.eat("SYM", "=")
         expr = self.parse_expr()
 
-        return VarDecl(mutable=mutable, typ=typ, name=name, expr=expr)
+        return VarDecl(mutable=mutable, typ=typ, name=name, expr=expr, source_pos=start)
 
     def parse_assign_stmt(self) -> AssignStmt:
+        start = self.cur().pos
         name = self.eat("IDENT").text
         self.eat("SYM", "=")
         expr = self.parse_expr()
-        return AssignStmt(name=name, expr=expr)
+        return AssignStmt(name=name, expr=expr, source_pos=start)
 
     def parse_resolve(self) -> ResolveStmt:
-        self.eat("KW", "resolve")
+        start = self.eat("KW", "resolve").pos
         target = self.eat("IDENT").text
         self.skip_newlines()
         self.eat("SYM", "{")
@@ -565,7 +568,7 @@ class Parser:
         while self.match("KW", "let") or self.match("KW", "var"):
             declarations.append(self.parse_let_var_decl(mutable=self.match("KW", "var")))
             self.skip_newlines()
-        return ResolveStmt(target, self.parse_resolve_handlers(False), declarations)
+        return ResolveStmt(target, self.parse_resolve_handlers(False), declarations, source_pos=start)
 
     def parse_resolve_handlers(self, expression: bool):
         handlers: List[ResolveHandler] = []
@@ -599,9 +602,10 @@ class Parser:
             if self.match("KW", "return"):
                 if not allow_return:
                     raise SyntaxError("return is not allowed in resolve handler")
-                self.eat("KW", "return")
+                start = self.eat("KW", "return").pos
                 expr = self.parse_expr()
-                stmts.append(HandlerReturnStmt(expr) if handler_return else ReturnStmt(expr))
+                stmts.append(HandlerReturnStmt(expr, source_pos=start)
+                             if handler_return else ReturnStmt(expr, source_pos=start))
                 self.skip_newlines()
                 continue
 
@@ -642,6 +646,7 @@ class Parser:
         left = self.parse_operand()
         while self._is_op():
             op = self.cur().text
+            op_pos = self.cur().pos
             prec = _PRECEDENCE[op]
             if prec < min_prec:
                 break
@@ -654,7 +659,7 @@ class Parser:
                     f"use (-expr) at {self.cur().pos}"
                 )
             right = self.parse_infix(min_prec=prec + 1)
-            left = BinaryExpr(op=op, left=left, right=right)
+            left = BinaryExpr(op=op, left=left, right=right, source_pos=op_pos)
         return left
 
     def parse_operand(self) -> Expr:
@@ -662,34 +667,36 @@ class Parser:
         self.reject_removed_syntax()
         
         if self.match("KW", "resolve"):
-            self.eat("KW", "resolve")
+            start = self.eat("KW", "resolve").pos
             expr = self.parse_expr()
             self.skip_newlines()
             self.eat("SYM", "{")
-            return ResolveExpr(expr, self.parse_resolve_handlers(True))
+            return ResolveExpr(expr, self.parse_resolve_handlers(True), source_pos=start)
 
         # Prefix minus binds to one operand, tighter than every infix operator.
         # Check tokens before grouping erases the explicit expression boundary.
         if self.match("SYM", "-"):
-            self.eat("SYM", "-")
+            start = self.eat("SYM", "-").pos
             if self.match("SYM", "-"):
                 raise SyntaxError(
                     f"repeated bare unary '-' is forbidden; use -(-expr) at {self.cur().pos}"
                 )
-            return UnaryMinusExpr(self.parse_operand())
+            return UnaryMinusExpr(self.parse_operand(), source_pos=start)
 
         if self.match("SYM", "("):
             return self.parse_paren_expr()
 
         if self.match("IDENT"):
-            ident = self.eat("IDENT").text
+            token = self.eat("IDENT")
+            ident = token.text
             type_args = self.parse_type_arguments() if self.match("SYM", "<") else None
             if type_args is not None or self.match("SYM", "("):
                 self.eat("SYM", "(")
                 args, style = self.parse_args()
                 self.eat("SYM", ")")
-                return CallExpr(callee=ident, args=args, arg_style=style, type_args=type_args)
-            return IdentExpr(ident)
+                return CallExpr(callee=ident, args=args, arg_style=style,
+                                type_args=type_args, source_pos=token.pos)
+            return IdentExpr(ident, source_pos=token.pos)
 
         if self.match("INT") or self.match("INT64"):
             token = self.eat(self.cur().kind)
@@ -756,4 +763,4 @@ class Parser:
     
 
 def parse(src: str) -> Program:
-    return Parser(tokenize(src)).parse_program()
+    return replace(Parser(tokenize(src)).parse_program(), source_text=src)

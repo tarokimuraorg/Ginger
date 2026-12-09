@@ -6,7 +6,9 @@ from typing import Any, Mapping
 
 from .failures import FailureEvent, FailureStatus
 from .value_contract import ValueContractViolationSnapshot
-from .context import CallFrame, IncompleteStatement
+from .context import (CallFrame, IncompleteStatement, FailedValueUse,
+                      ValueFlowStep, ValueRecovery, FailureInput)
+from .value_origin import ValueOrigin
 from ginger.core.failure_spec import FailureId, FailureSet
 
 
@@ -36,11 +38,16 @@ class EvalResult:
     value_result: Value | NoValue
     related_event_ids: tuple[int, ...] = ()
     cause_event_id: int | None = None
+    # Diagnostic provenance only: not a Ginger value or semantic result.
+    flow_id: int | None = field(default=None, compare=False)
+    value_origin: ValueOrigin | None = field(default=None, compare=False)
 
     def __post_init__(self):
         if not isinstance(self.value_result, (Value, NoValue)):
             raise TypeError("value_result must be Value or NoValue")
         object.__setattr__(self, "related_event_ids", tuple(self.related_event_ids))
+        if self.flow_id is not None and not isinstance(self.value_result, NoValue):
+            raise ValueError("successful results cannot carry a missing-value flow")
         if self.cause_event_id is not None:
             if not isinstance(self.value_result, NoValue):
                 raise ValueError("a successful result cannot have a failure cause")
@@ -80,11 +87,20 @@ class ExecutionResult:
     call_frames: Mapping[int, CallFrame] = field(default_factory=dict)
     contract_violation: ContractViolationSnapshot | None = None
     value_contract_violation: ValueContractViolationSnapshot | None = None
+    failed_value_uses: tuple[FailedValueUse, ...] = ()
+    source_text: str | None = field(default=None, repr=False, compare=False)
+    value_flow_steps: tuple[ValueFlowStep, ...] = field(default=(), compare=False)
+    value_recoveries: tuple[ValueRecovery, ...] = field(default=(), compare=False)
+    failure_inputs: tuple[FailureInput, ...] = field(default=(), compare=False)
 
     def __post_init__(self):
         object.__setattr__(self, "environment", MappingProxyType(dict(self.environment)))
         object.__setattr__(self, "failure_history", tuple(self.failure_history))
         object.__setattr__(self, "incomplete_statements", tuple(self.incomplete_statements))
+        object.__setattr__(self, "failed_value_uses", tuple(self.failed_value_uses))
+        object.__setattr__(self, "value_flow_steps", tuple(self.value_flow_steps))
+        object.__setattr__(self, "value_recoveries", tuple(self.value_recoveries))
+        object.__setattr__(self, "failure_inputs", tuple(self.failure_inputs))
         object.__setattr__(self, "call_frames", MappingProxyType(dict(self.call_frames)))
 
     @classmethod
@@ -94,9 +110,38 @@ class ExecutionResult:
         return cls(environment, context.failure_history, context.incomplete_statements,
                    context.call_frames,
                    ContractViolationSnapshot.from_violation(violation) if violation else None,
-                   ValueContractViolationSnapshot.from_violation(value_violation) if value_violation else None)
+                   ValueContractViolationSnapshot.from_violation(value_violation) if value_violation else None,
+                   context.failed_value_uses, context.source_text,
+                   context.value_flow_steps, context.value_recoveries,
+                   context.failure_inputs)
 
     @property
     def unresolved_events(self) -> tuple[FailureEvent, ...]:
         return tuple(event for event in self.failure_history
                      if event.status is FailureStatus.UNRESOLVED)
+
+    @property
+    def causal_graph(self):
+        """A read-only execution map derived from this result snapshot."""
+        from .causal_graph import CausalGraph
+        return CausalGraph.from_history(
+            self.call_frames, self.failure_history, self.incomplete_statements,
+            source_text=self.source_text, failed_value_uses=self.failed_value_uses,
+            value_flow_steps=self.value_flow_steps, value_recoveries=self.value_recoveries,
+            failure_inputs=self.failure_inputs)
+
+    def explain_failure(self, event_id: int) -> str:
+        """Human-readable trace for one recorded failure event."""
+        return self.causal_graph.explain_failure(event_id)
+
+    def explain_incomplete(self, ordinal: int) -> str:
+        """Human-readable trace for one incomplete statement (1-based)."""
+        return self.causal_graph.explain_incomplete(ordinal)
+
+    def explain_value_use(self, ordinal: int) -> str:
+        """Trace a failed binding read (1-based)."""
+        return self.causal_graph.explain_value_use(ordinal)
+
+    def explain_recovery(self, ordinal: int) -> str:
+        """Describe an observed handler-produced replacement value (1-based)."""
+        return self.causal_graph.explain_recovery(ordinal)
