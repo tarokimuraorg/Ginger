@@ -286,5 +286,70 @@ var b: Float = risky()
 
 
 
+class CausalReviewRegressionTests(unittest.TestCase):
+    def test_handler_failure_is_context_not_proven_cause(self):
+        source = """var x: Float = resolve div(1.0,0.0) {
+    DivideByZero {
+        print<Float>(div(2.0,0.0))
+        return 5.0
+    }
+}"""
+        result = run(source)
+        graph = result.causal_graph
+        self.assertEqual(len(result.failure_history), 2)
+        self.assertEqual(
+            [node.node_id for node in graph.handling_chain(2)],
+            ["failure:1", "failure:2"])
+        self.assertEqual(
+            [node.node_id for node in graph.cause_chain(2)],
+            ["failure:2"])
+        self.assertIn(
+            CausalEdge("failure:1", "failure:2", "handling_context"),
+            graph.edges)
+        self.assertNotIn(
+            CausalEdge("failure:1", "failure:2", "causes"), graph.edges)
+        self.assertIn("not a causal claim", result.explain_failure(2))
+        self.assertIn("Origin source: line 3, column 22", result.explain_failure(2))
+
+    def test_nested_call_sites_are_retained_separately_from_failure_origin(self):
+        source = """sig inner() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }
+func inner() { return div(1.0,0.0) }
+sig outer() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }
+func outer() { return inner() }
+var x: Float = outer()"""
+        result = run(source)
+        self.assertEqual(len(result.failure_history), 1)
+        graph = result.causal_graph
+        self.assertEqual(
+            [node.label for node in graph.call_path(1)],
+            ["<program>", "outer", "inner", "DivideByZero at core.float.div"])
+        trace = result.explain_failure(1)
+        self.assertIn("Called outer at: line 5, column 16", trace)
+        self.assertIn("Called inner at: line 4, column 23", trace)
+        self.assertIn("Origin source: line 2, column 23", trace)
+        self.assertNotIn("Handling context", trace)
+
+    def test_call_site_metadata_does_not_change_frame_equality(self):
+        from ginger.runtime.context import CallFrame
+        first = CallFrame(1, None, "f", source_pos=15)
+        second = CallFrame(1, None, "f", source_pos=20)
+        self.assertEqual(first, second)
+
+    def test_long_source_line_is_bounded_and_points_near_failure(self):
+        context = RuntimeContext()
+        context.source_text = "let x: String = \\"" + "Z" * 3000 + "\\"; div(1.0,0.0)"
+        frame = context.create_call("<program>")
+        context.register_failure(
+            FailureId.DivideByZero, origin="core.float.div",
+            call_id=frame.call_id, source_pos=context.source_text.index("div("))
+        description = ExecutionResult.from_context({}, context).explain_failure(1)
+        line = next(line for line in description.splitlines()
+                    if "Origin source:" in line)
+        self.assertIn("div(1.0,0.0)", line)
+        self.assertLess(len(line), 240)
+        self.assertNotIn("Z" * 300, line)
+
+
+
 if __name__ == "__main__":
     unittest.main()
