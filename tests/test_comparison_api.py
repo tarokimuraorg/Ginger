@@ -431,6 +431,40 @@ class ComparisonApiTests(unittest.TestCase):
         nested = nested.replace("Box<U>>()", "Box<Box<U>>>()")
         checked(nested)
 
+    def test_structural_failure_selects_only_matching_inner_type_candidates(self):
+        """Issue #107: Box<U> effects are conditional on the eligible U values."""
+        prefix = (
+            "type Box<T>\n"
+            "typegroup Boxes { Box<Int> } "
+            "typegroup Candidates { Int, Float } "
+            "typegroup OnlyInt { Int } typegroup OnlyFloat { Float } "
+            "sig inner<T>() -> Int { failure { IOErr when T in Boxes } } "
+            "func inner() { return 1 } "
+        )
+        function = (
+            "sig outer<U>() -> Int { require U in Candidates "
+            "failure { IOErr when U in OnlyInt } } "
+            "func outer() { return inner<Box<U>>() } "
+        )
+        checked(prefix + function + "let x: Int = outer<Int>() "
+                "let y: Int = outer<Float>()")
+
+        # A condition on Float cannot cover the Box<Int> candidate.
+        with self.assertRaisesRegex(TypecheckError, "IOErr"):
+            checked(prefix + function.replace(
+                "IOErr when U in OnlyInt", "IOErr when U in OnlyFloat"))
+
+        # The equivalent condition may be declared on the structural subject
+        # itself, not only on the type variable extracted from that subject.
+        structured = function.replace("IOErr when U in OnlyInt",
+                                      "IOErr when Box<U> in Boxes")
+        checked(prefix + structured + "let x: Int = outer<Int>()")
+
+        # Without a failure declaration, the Int candidate remains reachable.
+        with self.assertRaisesRegex(TypecheckError, "IOErr"):
+            checked(prefix + function.replace(
+                "failure { IOErr when U in OnlyInt }", ""))
+
     def test_inherited_cmp_signature_through_relay_and_thunk(self):
         condition = {'failure': 'IOErr', 'when': {'typevar': 'T', 'in': 'BoundedArithmetic'}}
         source = ('guarantee Child extends Ord {} impl Float guarantees Child {} '
