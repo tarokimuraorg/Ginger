@@ -119,6 +119,38 @@ class ResolveNoValueTests(unittest.TestCase):
                     self.assertEqual([e.status for e in result.failure_history], expected)
                     self.assertEqual(result.environment["y"].value, 0)
 
+    def test_final_target_value_does_not_resolve_independent_handler_failures(self):
+        # Two fresh same-kind failures inside a handler are not the original
+        # target failure. A successful final x only discharges event #1.
+        signature = "sig f() -> Int { failure { IntegerOverflow } }"
+        body = """
+            func f() {
+                var x: Int = add<Int>(9007199254740991, 1)
+                resolve x { IntegerOverflow {
+                    x = 0
+                    var side: Int = add<Int>(9007199254740991, 1)
+                    var other: Int = add<Int>(9007199254740991, 1)
+                } }
+                return x
+            }
+            var y: Int = f()
+        """
+        with self.assertRaisesRegex(TypecheckError, "undeclared failures: IntegerOverflow"):
+            compile("sig f() -> Int {} " + body)
+        result = run(signature + body)
+        self.assertIsNone(result.contract_violation)
+        self.assertEqual(result.environment["y"].value, 0)
+        self.assertEqual(
+            [event.status for event in result.failure_history],
+            [FailureStatus.RESOLVED, FailureStatus.UNRESOLVED,
+             FailureStatus.UNRESOLVED])
+        self.assertEqual(
+            [event.caused_by for event in result.failure_history],
+            [None, 1, 1])
+        self.assertEqual(
+            [event.event_id for event in result.unresolved_events],
+            [2, 3])
+
     def test_final_force_of_captured_parameter(self):
         for argument, expected in (
             ("8", [FailureStatus.RESOLVED]),
