@@ -79,6 +79,46 @@ Call nesting and chronology do **not** imply that one failure caused another.
 Likewise, `related_event_ids` may include failures from successful
 subexpressions; only `cause_event_id` represents a direct missing-value cause.
 
+## Source-aware diagnosis (phase 3)
+
+The parser retains character offsets for calls, operators, binding writes,
+and identifier reads; lowering preserves the source offset of arithmetic
+operators. Runtime failures record the **failing expression's** position, not
+only the builtin implementation name. Source locations are reported with
+1-based line and column numbers and a short source-line excerpt.
+
+The graph now includes `value_use` nodes for attempted reads of a binding
+that has no value. The observed edges are:
+
+- `call -> value_use` with `requires_value`: the execution frame in which
+  the read was attempted.
+- `failure -> value_use` with `prevents_value`: the **direct** NoValue cause
+  carried by that binding.
+
+For example:
+
+```ginger
+var x: Float = div(1.0, 0.0)
+print<Float>(x)
+```
+
+The failed read raises the existing `EvalError`, whose `causal_trace`
+identifies the origin on line 1 and the attempted read on line 2. Inspect
+`RuntimeContext.causal_graph.explain_value_use(1)` in host-side tests, or
+read `EvalError.causal_trace` via the normal public `run` API.
+
+Directly constructed ASTs or host-injected failures may lack source text or
+offsets; these are reported *without* fabricated line/column positions.
+Each source offset is counted in Unicode characters, not UTF-8 bytes.
+
+## Scope limits
+
+Source positions do not yet constitute a complete data-flow graph: ordinary
+successfully evaluated expression dependencies, side-effect outcomes, file
+paths, and arbitrary unexpected Python exceptions are not traced. Source
+locations are attached to the *observed* failing builtin call or operator;
+they are not guesses about the root bug inside the implementation.
+
 ## Boundaries
 
 - Existing `FailureEvent` records and `CallFrame` IDs are reused without
