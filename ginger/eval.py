@@ -280,7 +280,8 @@ def eval_expr(expr: Expr, env: Dict[str, Binding], syms, outer: Optional[Dict[st
         handler = next((h for h in expr.handlers
                         if h.failure_name == event.failure_id.value), None)
         if handler is None or event.status is FailureStatus.RESOLVED:
-            return original
+            return trace_missing(original, "resolve_unhandled", "resolve",
+                                 source_pos=expr.source_pos)
         first_event = context.next_event_id
         with context.handler_binding_scope():
             try:
@@ -293,11 +294,17 @@ def eval_expr(expr: Expr, env: Dict[str, Binding], syms, outer: Optional[Dict[st
             *(e.event_id for e in context.failure_history if e.event_id >= first_event),
             *replacement.result.related_event_ids)))
         if isinstance(replacement.result.value_result, NoValue):
-            return EvalResult(NoValue(), ids, replacement.result.cause_event_id)
+            return trace_missing(
+                EvalResult(NoValue(), ids, replacement.result.cause_event_id,
+                           replacement.result.flow_id),
+                "resolve_failed", "resolve", source_pos=expr.source_pos)
         value = prepare_typed_value(replacement.result.value_result.value, replacement.typ,
                                     expression_type(expr, env, syms),
                                     boundary="resolve_return", implementation="resolve")
         context.resolve(event_id)
+        context.record_value_recovery(
+            context.current_call_id, event_id, "expression", "resolve",
+            previous_step_id=original.flow_id, source_pos=expr.source_pos)
         return EvalResult(ProducedValue(value), ids)
 
     if isinstance(expr, (IntLit, Int64Lit)):
@@ -383,7 +390,11 @@ def eval_user_func(fname: str, args: list[Value], syms, caller_env: Dict[str, Bi
         local.call_frame_id = frame.call_id
         for name, binding in local.items():
             if isinstance(binding, UninitializedBinding):
-                local[name] = replace(binding, parameter_call_id=frame.call_id)
+                flow_id = context.record_value_flow(
+                    frame.call_id, binding.cause_event_id, "parameter", name,
+                    previous_step_id=binding.flow_id, source_pos=frame.source_pos)
+                local[name] = replace(
+                    binding, parameter_call_id=frame.call_id, flow_id=flow_id)
         token = _statement_scope.set(fname)
         try:
             return_source = TypeRef("Unit")
@@ -399,7 +410,10 @@ def eval_user_func(fname: str, args: list[Value], syms, caller_env: Dict[str, Bi
             ids = tuple(dict.fromkeys((*result.related_event_ids,
                                        *context.unresolved_pending(frame.call_id))))
             context.validate_function_exit(frame.call_id)
-            return EvalResult(result.value_result, ids, result.cause_event_id)
+            return trace_missing(
+                EvalResult(result.value_result, ids, result.cause_event_id,
+                           result.flow_id),
+                "function_result", fname, source_pos=frame.source_pos)
         finally:
             _statement_scope.reset(token)
 
@@ -421,7 +435,8 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
             raise EvalError("force expects exactly 1 argument")
         result = eval_expr(expr.args[0].expr, env, syms, outer)
         if isinstance(result.value_result, NoValue):
-            return result
+            return trace_missing(result, "force_argument", "force",
+                                 source_pos=expr.source_pos)
         v = result.value_result.value
         thunk_type = expression_type(expr.args[0].expr, env, syms, outer)
         v = prepare_typed_value(v, thunk_type, thunk_type,
@@ -454,8 +469,11 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
             except ValueContractViolation as violation:
                 context.last_value_contract_violation = violation
                 raise
-        return EvalResult(forced.value_result, tuple(dict.fromkeys(
-            (*result.related_event_ids, *forced.related_event_ids))), forced.cause_event_id)
+        return trace_missing(
+            EvalResult(forced.value_result, tuple(dict.fromkeys(
+                (*result.related_event_ids, *forced.related_event_ids))),
+                forced.cause_event_id, forced.flow_id),
+            "force_result", "force", source_pos=expr.source_pos)
 
     is_user_func = expr.callee in syms.funcs
     argument_results = []
@@ -464,7 +482,10 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
         result = eval_expr(argument.expr, env, syms, outer)
         related_ids.extend(result.related_event_ids)
         if isinstance(result.value_result, NoValue) and not is_user_func:
-            return EvalResult(NoValue(), tuple(dict.fromkeys(related_ids)), result.cause_event_id)
+            return trace_missing(
+                EvalResult(NoValue(), tuple(dict.fromkeys(related_ids)),
+                           result.cause_event_id, result.flow_id),
+                "skipped_builtin", expr.callee, source_pos=expr.source_pos)
         argument_results.append(result)
 
     actual_types = [expression_type(a.expr, env, syms, outer) for a in expr.args]
@@ -489,13 +510,21 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
         indices = sorted(range(len(argument_results)), key=checked.argument_order.__getitem__)
         argument_results = [argument_results[i] for i in indices]
         actual_types = [actual_types[i] for i in indices]
-    # Only user calls reach this boundary with NoValue. Keep each argument's
-    # own events and statically instantiated type; never validate a dummy value.
-    args = [UninitializedBinding(False, parameter, result.related_event_ids, result.cause_event_id)
-            if isinstance(result.value_result, NoValue) else
-            prepare_typed_value(result.value_result.value, actual, parameter,
-                                boundary="call_argument", implementation=expr.callee)
-            for result, actual, parameter in zip(argument_results, actual_types, resolved.parameter_types)]
+    # Only user calls reach this boundary with NoValue. The diagnostic flow
+    # identifies the argument without introducing a dummy Ginger value.
+    args = []
+    for result, actual, parameter in zip(
+            argument_results, actual_types, resolved.parameter_types):
+        if isinstance(result.value_result, NoValue):
+            result = trace_missing(result, "argument", expr.callee,
+                                   source_pos=expr.source_pos)
+            args.append(UninitializedBinding(
+                False, parameter, result.related_event_ids, result.cause_event_id,
+                flow_id=result.flow_id))
+        else:
+            args.append(prepare_typed_value(
+                result.value_result.value, actual, parameter,
+                boundary="call_argument", implementation=expr.callee))
 
     if expr.callee in syms.funcs:
         site_token = _active_call_site.set(expr.source_pos)
@@ -503,7 +532,11 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
             result = eval_user_func(expr.callee, args, syms, env, resolved)
         finally:
             _active_call_site.reset(site_token)
-        return EvalResult(result.value_result, tuple(dict.fromkeys((*related_ids, *result.related_event_ids))), result.cause_event_id)
+        return trace_missing(
+            EvalResult(result.value_result,
+                       tuple(dict.fromkeys((*related_ids, *result.related_event_ids))),
+                       result.cause_event_id, result.flow_id),
+            "call_result", expr.callee, source_pos=expr.source_pos)
 
     if resolved.implementation is None:
         raise EvalError(f"function '{expr.callee}' has no resolved runtime implementation")
@@ -517,7 +550,11 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
                             return_type=resolved.return_type, parameter_types=resolved.parameter_types,
                             comparison_projection=resolved.comparison_projection,
                             source_pos=expr.source_pos)
-    return EvalResult(result.value_result, tuple(dict.fromkeys((*related_ids, *result.related_event_ids))), result.cause_event_id)
+    return trace_missing(
+        EvalResult(result.value_result,
+                   tuple(dict.fromkeys((*related_ids, *result.related_event_ids))),
+                   result.cause_event_id, result.flow_id),
+        "builtin_result", expr.callee, source_pos=expr.source_pos)
 
 
 def eval_block(block: BlockStmt, env: Dict[str, Binding], syms, outer: Optional[Dict[str, Binding]] = None) -> EvalResult:
@@ -529,6 +566,9 @@ def eval_block(block: BlockStmt, env: Dict[str, Binding], syms, outer: Optional[
             continue
         elif isinstance(st, (ReturnStmt, HandlerReturnStmt)):
             result = eval_expr(st.expr, env=env, syms=syms, outer=outer)
+            result = trace_missing(
+                result, "handler_return" if isinstance(st, HandlerReturnStmt)
+                else "return", "return", source_pos=st.source_pos)
             record_incomplete(st, index, result)
             # Value and NoValue both end the owning function or expression
             # handler; distinct signals keep nested return boundaries separate.
