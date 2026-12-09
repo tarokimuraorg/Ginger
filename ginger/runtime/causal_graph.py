@@ -43,14 +43,12 @@ class CausalGraph:
     source_text: str | None = None
 
     @cached_property
-    def _source_lines(self) -> tuple[str, ...]:
-        return tuple((self.source_text or "").split("\n"))
-
-    @cached_property
     def _line_starts(self) -> tuple[int, ...]:
+        # Store offsets only; duplicating every source line can be costly.
         starts = [0]
-        for line in self._source_lines[:-1]:
-            starts.append(starts[-1] + len(line) + 1)
+        for index, char in enumerate(self.source_text or ""):
+            if char == "\n":
+                starts.append(index + 1)
         return tuple(starts)
 
     def source_location(self, pos: int | None) -> str | None:
@@ -59,16 +57,23 @@ class CausalGraph:
             return None
         if pos < 0 or pos > len(self.source_text):
             return None
-        line_index = bisect_right(self._line_starts, pos) - 1
-        column = pos - self._line_starts[line_index] + 1
-        line_text = self._source_lines[line_index].rstrip("\r")
-        if len(line_text) > 160:
-            # Long source lines should not expand diagnosis text without bound.
-            start = min(max(column - 41, 0), len(line_text) - 160)
-            snippet = line_text[start:start + 160]
-            line_text = ("..." if start else "") + snippet + (
-                "..." if start + 160 < len(self._source_lines[line_index].rstrip("\r")) else "")
-        return f"line {line_index + 1}, column {column}: {line_text.strip()}"
+        starts = self._line_starts
+        line_index = bisect_right(starts, pos) - 1
+        line_start = starts[line_index]
+        line_end = starts[line_index + 1] - 1 if line_index + 1 < len(starts) else len(self.source_text)
+        if line_end > line_start and self.source_text[line_end - 1] == "\r":
+            line_end -= 1
+        column = pos - line_start + 1
+        length = line_end - line_start
+        if length > 160:
+            # Copy only the excerpt, not a potentially enormous source line.
+            excerpt_start = min(max(column - 41, 0), length - 160)
+            snippet = self.source_text[line_start + excerpt_start:line_start + excerpt_start + 160]
+            excerpt = ("..." if excerpt_start else "") + snippet + (
+                "..." if excerpt_start + 160 < length else "")
+        else:
+            excerpt = self.source_text[line_start:line_end]
+        return f"line {line_index + 1}, column {column}: {excerpt.strip()}"
 
     @classmethod
     def from_history(
