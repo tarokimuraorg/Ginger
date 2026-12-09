@@ -48,6 +48,8 @@ class Cell:
     value: Value
     mutable: bool   # Binding may be rebound to a new Cell: let=False, var=True
     typ: Optional[TypeRef] = None
+    # Source of the most recent successful binding write, not a value property.
+    write_pos: int | None = field(default=None, compare=False)
 
 @dataclass(frozen=True)
 class UninitializedBinding:
@@ -264,7 +266,9 @@ def eval_binding_statement(stmt, env, syms, outer=None):
     value = prepare_typed_value(
         result.value_result.value, expression_type(stmt.expr, env, syms, outer), typ,
         boundary="binding_write", implementation=stmt.name)
-    env[stmt.name] = Cell(value=value, mutable=mutable, typ=typ)
+    env[stmt.name] = Cell(
+        value=value, mutable=mutable, typ=typ,
+        write_pos=getattr(stmt, "source_pos", None))
     _active_runtime.get().record_binding_write(stmt.name)
     return EvalResult(ProducedValue(None), result.related_event_ids)
 
@@ -477,10 +481,26 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
 
     is_user_func = expr.callee in syms.funcs
     argument_results = []
+    argument_sources = []
     related_ids = []
     for argument in expr.args:
         result = eval_expr(argument.expr, env, syms, outer)
         related_ids.extend(result.related_event_ids)
+        arg_expr = argument.expr
+        if isinstance(arg_expr, IdentExpr):
+            source_binding = env.get(arg_expr.name)
+            if source_binding is None and outer is not None:
+                source_binding = outer.get(arg_expr.name)
+            argument_sources.append((
+                "binding", arg_expr.name, arg_expr.source_pos,
+                source_binding.write_pos if isinstance(source_binding, Cell) else None))
+        elif isinstance(arg_expr, CallExpr):
+            argument_sources.append((
+                "expression", arg_expr.callee, arg_expr.source_pos, None))
+        else:
+            argument_sources.append((
+                "expression", type(arg_expr).__name__,
+                getattr(arg_expr, "source_pos", None), None))
         if isinstance(result.value_result, NoValue) and not is_user_func:
             return trace_missing(
                 EvalResult(NoValue(), tuple(dict.fromkeys(related_ids)),
@@ -509,6 +529,7 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
     if checked.argument_order:
         indices = sorted(range(len(argument_results)), key=checked.argument_order.__getitem__)
         argument_results = [argument_results[i] for i in indices]
+        argument_sources = [argument_sources[i] for i in indices]
         actual_types = [actual_types[i] for i in indices]
     # Only user calls reach this boundary with NoValue. The diagnostic flow
     # identifies the argument without introducing a dummy Ginger value.
@@ -550,6 +571,13 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
                             return_type=resolved.return_type, parameter_types=resolved.parameter_types,
                             comparison_projection=resolved.comparison_projection,
                             source_pos=expr.source_pos)
+    if isinstance(result.value_result, NoValue) and result.cause_event_id is not None:
+        # All these operands were successfully evaluated before this builtin
+        # emitted this event. Do not record values or infer root causes.
+        for index, (kind, label, use_pos, write_pos) in enumerate(argument_sources, 1):
+            context.record_failure_input(
+                context.current_call_id, result.cause_event_id, index,
+                kind, label, use_pos=use_pos, last_write_pos=write_pos)
     return trace_missing(
         EvalResult(result.value_result,
                    tuple(dict.fromkeys((*related_ids, *result.related_event_ids))),
