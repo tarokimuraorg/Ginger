@@ -210,7 +210,8 @@ def record_incomplete(stmt, index, result):
         context = _active_runtime.get()
         call_id = context.current_call_id
         context.record_incomplete(call_id, _statement_scope.get(), index,
-                                  type(stmt).__name__, result.related_event_ids)
+                                  type(stmt).__name__, result.related_event_ids,
+                                  cause_event_id=result.cause_event_id)
 
 
 def eval_binding_statement(stmt, env, syms, outer=None):
