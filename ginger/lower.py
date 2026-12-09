@@ -31,6 +31,7 @@ def lower_toplevel(it: TopLevel) -> TopLevel:
     if isinstance(it, ResolveStmt):
         return ResolveStmt(
             target=it.target,
+            source_pos=it.source_pos,
             declarations=[lower_toplevel(decl) for decl in it.declarations],
             handlers=[ResolveHandler(failure_name=h.failure_name, body=lower_block(h.body))
                       for h in it.handlers],
@@ -74,8 +75,9 @@ def lower_block(b: BlockStmt) -> BlockStmt:
 
 def lower_expr(e: Expr) -> Expr:
     if isinstance(e, ResolveExpr):
-        return ResolveExpr(lower_expr(e.expr), [
-            ResolveHandler(h.failure_name, lower_block(h.body)) for h in e.handlers])
+        return replace(e, expr=lower_expr(e.expr),
+                       handlers=[ResolveHandler(h.failure_name, lower_block(h.body))
+                                 for h in e.handlers])
     if isinstance(e, UnaryMinusExpr):
         return CallExpr(
             callee="neg",
