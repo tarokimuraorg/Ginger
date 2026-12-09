@@ -322,7 +322,8 @@ def expression_type(expr, env, syms, outer=None):
     return instantiated_type(syms.expression_types[id(expr)], env, syms)
 
 
-def eval_user_func(fname: str, args: list[Value], syms, caller_env: Dict[str, Binding], resolved: ResolvedCall) -> EvalResult:
+def eval_user_func(fname: str, args: list[Value], syms, caller_env: Dict[str, Binding],
+                   resolved: ResolvedCall, *, call_site_pos: int | None = None) -> EvalResult:
     """
     Run a user-defined func body.
     - Parameters are bound positionally, preserving failed argument bindings.
@@ -350,8 +351,8 @@ def eval_user_func(fname: str, args: list[Value], syms, caller_env: Dict[str, Bi
 
     context = _active_runtime.get()
     contract = instantiated_signature_failures(syms, fname, resolved.type_bindings)
-    with context.call(fname, contract,
-                      type_bindings=resolved.type_bindings) as frame:
+    with context.call(fname, contract, type_bindings=resolved.type_bindings,
+                      source_pos=call_site_pos) as frame:
         local.call_frame_id = frame.call_id
         for name, binding in local.items():
             if isinstance(binding, UninitializedBinding):
@@ -470,7 +471,8 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
             for result, actual, parameter in zip(argument_results, actual_types, resolved.parameter_types)]
 
     if expr.callee in syms.funcs:
-        result = eval_user_func(expr.callee, args, syms, env, resolved)
+        result = eval_user_func(
+            expr.callee, args, syms, env, resolved, call_site_pos=expr.source_pos)
         return EvalResult(result.value_result, tuple(dict.fromkeys((*related_ids, *result.related_event_ids))), result.cause_event_id)
 
     if resolved.implementation is None:
