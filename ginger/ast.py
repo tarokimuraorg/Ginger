@@ -65,6 +65,7 @@ class HandlerReturnStmt:
 class ResolveExpr:
     expr: "Expr"
     handlers: List["ResolveHandler"]
+    source_pos: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,7 @@ class ResolveStmt:
     target: str
     handlers: List[ResolveHandler]
     declarations: List[VarDecl] = field(default_factory=list)
+    source_pos: int | None = field(default=None, compare=False)
 
 @dataclass(frozen=True)
 class ExprStmt:
