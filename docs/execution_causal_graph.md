@@ -123,6 +123,53 @@ Each source offset is counted in Unicode characters, not UTF-8 bytes. The
 source line excerpt is capped at 160 characters and centered near the
 recorded source location to keep diagnostics bounded.
 
+## NoValue propagation and value recovery (phase 4)
+
+The graph now records **only observed missing-value transit** across a handful
+of execution boundaries. It does not create a node for every successful
+calculation. Each `ValueFlowStep` is linked to the same original failure
+event ID and to the exact preceding transit step, if any.
+
+- `builtin_result`: a failed builtin returned `NoValue`.
+- `skipped_builtin`: a builtin was not invoked because an argument had no
+  value. This does **not** claim the skipped builtin failed.
+- `argument` / `parameter` / `parameter_read`: a failed argument was
+  passed into a user function and consumed as a failed parameter.
+- `return` / `function_result` / `call_result`: a failed return passed
+  across the function boundary and was received by its caller.
+- `force_argument` / `force_result`: a missing value affected a thunk
+  force operation.
+- `binding_write`: the destination binding could not receive a normal value.
+- `resolve_unhandled` / `resolve_failed`: a resolve expression did not
+  produce a replacement (including a handler whose own result is NoValue).
+
+The resulting graph uses `starts_missing_flow` from the failure event to the
+first observed step, and `propagates_to` between steps. An incomplete statement
+can be linked by `reported_missing_at`, and a failed binding read by
+`attempted_use_at`. Existing `prevents_value` edges still identify the exact
+direct failure cause. This is evidence about *where a missing value traveled*;
+not evidence about what caused the underlying arithmetic error.
+
+```python
+result = run("var x: Float = div(1.0,0.0)")
+print([(step.kind, step.label) for step in result.value_flow_steps])
+print([node.label for node in result.causal_graph.flow_path(2)])
+print(result.explain_incomplete(1))
+```
+
+When a `resolve` handler **actually produces a valid replacement value**, a
+separate `ValueRecovery` record is appended, linked through
+`recovered_value` (failure to recovery) and optionally `replaced_by` (missing
+flow to recovery). Read `result.value_recoveries` or
+`result.explain_recovery(1)`. A handler merely running or producing another
+`NoValue` is not recorded as a successful recovery. **Value recovery does
+not imply that a side effect succeeded, that I/O was rolled back, or that the
+original failure never occurred.**
+
+The new optional `flow_id` on evaluator results and uninitialized bindings is
+**diagnostic metadata only**; the Ginger value and the existing `resolve`,
+contract-checking, and evaluation rules remain unchanged.
+
 ## Scope limits
 
 Source positions do not yet constitute a complete data-flow graph: ordinary
