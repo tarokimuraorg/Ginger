@@ -62,6 +62,8 @@ class UninitializedBinding:
     related_event_ids: tuple[int, ...]
     cause_event_id: int
     flow_id: int | None = field(default=None, compare=False)
+    # Diagnostic-only: retain how the missing binding entered this frame.
+    is_parameter: bool = field(default=False, compare=False)
 
 Binding = Cell | UninitializedBinding
 
@@ -333,7 +335,8 @@ def eval_expr(expr: Expr, env: Dict[str, Binding], syms, outer: Optional[Dict[st
             return trace_missing(
                 EvalResult(NoValue(), binding.related_event_ids,
                            binding.cause_event_id, binding.flow_id),
-                "binding_read", expr.name, source_pos=expr.source_pos)
+                "parameter_read" if binding.is_parameter else "binding_read",
+                expr.name, source_pos=expr.source_pos)
         if binding is not None:
             value = binding.value
             # Host-constructed unchecked ASTs retain their low-level semantics.
@@ -398,7 +401,7 @@ def eval_user_func(fname: str, args: list[Value], syms, caller_env: Dict[str, Bi
                     frame.call_id, binding.cause_event_id, "parameter", name,
                     previous_step_id=binding.flow_id, source_pos=frame.source_pos)
                 local[name] = replace(
-                    binding, flow_id=flow_id)
+                    binding, flow_id=flow_id, is_parameter=True)
         token = _statement_scope.set(fname)
         try:
             return_source = TypeRef("Unit")
