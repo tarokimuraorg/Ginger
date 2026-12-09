@@ -1,0 +1,69 @@
+# Execution causal graph (initial implementation)
+
+Status: experimental, read-only runtime diagnostics on the current Python
+interpreter. **This does not implement the proposed NoValue / resolve language
+changes.** It does not alter failure contracts, handler eligibility, evaluation
+order, or error behavior.
+
+## Purpose
+
+An execution may contain failures even if a later statement returns a normal
+value. The graph records **what the runtime actually observed**, rather than
+guessing that all failures in a function caused its result. Every execution
+owns independent call IDs and failure event IDs.
+
+The public API is `ExecutionResult.causal_graph`:
+
+```python
+from ginger.pipeline import run
+
+result = run("var x: Float = div(1.0, 0.0)")
+graph = result.causal_graph
+
+print([node.label for node in graph.call_path(1)])
+print([node.label for node in graph.cause_chain(1)])
+print(graph.to_dot())
+```
+
+`to_dot()` returns text for Graphviz; Graphviz is not installed or executed by
+Ginger. Paths are immutable snapshots of the same execution, with IDs local to
+that execution.
+
+## Nodes and edges
+
+| Node kind | Meaning |
+| --- | --- |
+| `call` | One call frame (including `<program>`) |
+| `failure` | One failure occurrence, with origin and resolved/unresolved status |
+| `incomplete_statement` | A statement that finished without a value |
+
+| Edge kind | Meaning |
+| --- | --- |
+| `calls` | A call frame nested under its caller |
+| `records_failure` | The call frame in which a failure originated |
+| `causes` | An explicit `FailureEvent.caused_by` reference |
+| `executes` | Call frame containing an incomplete statement |
+| `prevents_value` | The **direct** failure event that prevented the statement's value |
+| `related_to` | Another event referenced by that statement; **not** evidence of causation |
+
+Call nesting and chronology do **not** imply that one failure caused another.
+Likewise, `related_event_ids` may include failures from successful
+subexpressions; only `cause_event_id` represents a direct missing-value cause.
+
+## Boundaries
+
+- Existing `FailureEvent` records and `CallFrame` IDs are reused without
+  copying or re-registering events.
+- Resolving a failure preserves the event and its ID; a newly obtained graph
+  reflects its latest status, while an older graph remains a snapshot.
+- The graph does not claim to know which handler resolved an event: the current
+  runtime retains status but not a dedicated handler-execution event.
+- The graph is *not* a complete instruction-by-instruction trace. Successful
+  arithmetic operations and I/O effects are not represented unless existing
+  runtime history explicitly records them.
+- `MissingValueError` is a proposed future language change; currently the
+  graph uses existing incomplete statements and direct NoValue cause IDs.
+
+Future versions can record handler invocation IDs, side-effect outcomes, and
+additional data-dependency edges without assigning failures to variable values
+or changing the semantics of `resolve`.
