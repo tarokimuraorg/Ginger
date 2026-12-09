@@ -352,7 +352,9 @@ print<Int>(negative)
 `balance<Int>(2,1)` の `Left` は左が重いこと、`slope<Int>(2,1)` の `Falling` は左から右へ値が減ることを示します。
 同じ大小関係を異なる意味で表した結果です。`cmp` は既存 semantics を保ち、低レベルで中立的な comparison primitive として引き続き利用できます。
 
-`eq<T>` は `Equatable.eq(Self, Self) -> Bool` を直接呼びます。Int、Int64、有限 Float の等値比較結果は従来どおりです。独自型は等値比較と順序比較の保証を個別に実装できます。
+`Ord extends Equatable` を実装する型では、`eq<T>(a,b)` は `cmp<T>(a,b)` を1回呼び、検証済みの Ordering が Flat のときだけ true を返します。
+独自の Ord 型でも親の登録は明示的に必要です。内部 Catalog で Equatable の eq に `core.ord.eq` を登録すると、同じ型の Ord.cmp から等値比較を導出します。独立した eq と Ord の併用は型エラーです。
+Equatable 制約だけを持つ generic 関数も、具象型に応じて同じ実装を選びます。導出された eq は、cmp の sig に宣言された failure を含めて cmp の failure 契約を引き継ぎます。条件付き failure は型引数と制約に応じて具体化されます。String など Equatable 単独の型は自身の eq を使い、cmp の failure は加わりません。
 
 `balance` / `slope` / `gt` / `lt` は既存 `Ord.cmp` impl を共有し、追加 capability や method を要求しません。
 Int / Int64 / 非正規化数を含む有限 Float、および custom `Ord.cmp` impl と generic dispatch に対応します。
@@ -546,7 +548,7 @@ Ginger はすべての識別子を単一の名前表から検索しません。�
 | Guarantee × TypeGroup | 同名禁止（標準 catalog を含む） |
 | FailureSet × FailureId / Never | 同名禁止 |
 | 関数 × 変数 / 仮引数 / 具体型名 | 同名可能 |
-| 別 Guarantee 間のメソッド | 同名可能 |
+| 別 Guarantee 間のメソッド | 同名可能。ただし継承したメソッドの再宣言は禁止 |
 | 同一 Guarantee 内のメソッド | 同名禁止（引数数・型・戻り値が異なっても禁止） |
 
 同種の `sig`、`func`、Guarantee、TypeGroup、FailureSet の同名重複は拒否します。catalog の宣言も検査対象です。`sig` と `func` の同名利用は一つの関数の宣言と本体の対応であり、オーバーロードではありません。同名 `sig` は `func` より先に必要です。位置ごとの引数型などの照合条件は「関数の宣言と実装」を参照してください。
@@ -594,7 +596,7 @@ print<Int>(Shared)
 
 通常の呼び出しは、まず `sig` に従って引数型・requirement を検査し、次の順で実装を選びます。
 
-1. 同名のユーザー `func` があればその本体を呼び出します。同名 Guarantee メソッドや catalog の直接 builtin より優先しますが、sig の requirement は引き続き必要です。
+1. 同名のユーザー `func` があればその本体を呼び出します。同名 Guarantee メソッドや catalog の直接 builtin より優先しますが、sig の requirement は引き続き必要です。ただし標準の `eq`・`cmp`・`gt`・`lt` にはユーザー `func` 本体を定義できません。`balance` と `slope` にはこの制限はありません。
 2. func がなければ、sig に直接指定された内部 builtin を使います。builtin の指定は catalog / 内部宣言用であり、公開ソースには書けません。
 3. どちらもなければ、Guarantee requirement がちょうど1個ある sig で、その能力のメソッドへ dispatch します。通常は sig と同名のメソッドで、Self を射影した型契約も検証します。具体型では `(型 identity, Guarantee, メソッド)` の impl を選びます。既存の Ord 派生 API（balance / slope / gt / lt）は cmp の impl と結果の projection を使います。
 4. generic 本体で型変数のままなら、明示された能力証明を確認して Guarantee / メソッドの選択を保持し、runtime の型 binding で impl を確定します。これは通常関数のオーバーロード探索ではありません。
@@ -659,11 +661,11 @@ register Mark {
 
 ## guarantee と標準 catalog
 
-guaranteeは、少なくとも1つのメソッドまたは有効な能力要件を定義しなければなりません。
-現在のparser・AST・JSON catalogはguarantee内のメソッド宣言だけをサポートし、能力要件のみの宣言やguarantee間の継承・包含は未対応です。新しい要件構文は導入していません。
-`guarantee Empty {}` やコメント・空白だけの宣言は、共通の宣言検証で `guarantee Empty must declare at least one method or capability requirement` という静的エラーになります。未使用・前方参照・内部AST・catalog経由でも同じ規則を適用します。既存の意味解析診断と同じく宣言名を示し、位置情報は付加しません。
+Guarantee は `extends` で親を1つ指定できます。標準 catalog の `Ord extends Equatable` のように、子は親の能力を含みます。`require T guarantees Ord` を持つ generic 関数では、親のメソッドを使う `eq<T>(a,b)` も呼び出せます。継承したメソッドは、宣言元の Guarantee に登録された実装へ dispatch します。
 
-型分類には `typegroup Mark { Int, Float }` と `require T in Mark` を使います。`register` はTypeGroupへの所属追加だけを行い、操作能力を追加しません。`require T guarantees Addable` は操作能力の要求であり、TypeGroup所属で代用できません。`impl` は能力契約の実装・検証を担います。空guarantee禁止は定義の検査であり、implの所有権・スコープ・重複規則や実装検証方式を変更しません。
+子を実装する型には、親の実装も明示的に登録する必要があります。子の登録だけで親メソッドの実装は生成されません。子は新しいメソッドを宣言せずに親の能力を継承できますが、親もメソッドもない `guarantee Empty {}` は静的エラーです。複数継承は未対応です。
+
+型分類には `typegroup Mark { Int, Float }` と `require T in Mark` を使います。`register` はTypeGroupへの所属追加だけを行い、操作能力を追加しません。`require T guarantees Addable` は操作能力の要求であり、TypeGroup所属で代用できません。`impl` は能力契約の実装・検証を担います。
 
 TypeGroup の宣言は `typegroup Number { Int, Float }` のブロック形式に統一しました。`typegroup CustomTypes {}` は空集合です。`register Number { Int64 }` で明示的に拡張できます。全宣言と追加登録を収集して所属を確定し、同一 concrete type identity の重複は初期宣言との重複も含めて拒否します。guarantee と typegroup の同名宣言は標準catalogを含め禁止します。
 
@@ -717,7 +719,7 @@ print<Float>(addTwo<Float>(1.0, 2.0))
 
 この例は `3` と `3.0` を出力し、Int の call には IntegerOverflow、Float の call には FloatOverflow の未処理警告が出ます。`return add<T>(a,b)` に置き換えても同じです。`(a + b)` は lower で同じ `add` call に変換されるため、型推論・能力検査・symbolic effect・failure の具体化・runtime dispatch・resolve 資格が一致します。既存の `-` / `*` と sub / mul、`(-a)` と neg も同じ方針です。require を削除すると explicit / infix の両方を定義時に拒否し、`addTwo<Int64>(1i64,2i64)` は call-site で Addable 不足を拒否します。
 
-能力証明は Addable 専用ではありません。例えば `sig negate<T>(T) -> T { require T guarantees Negatable }` と `func negate(x: T) { return (-x) }` も有効です。操作能力の実装には既存の `impl` を使用し、要求メソッドと型契約を検証します。完全に空のguaranteeは拒否します。内部implは従来どおり要求メソッドの充足を検証し、guaranteeへのregisterも引き続き禁止します。TypeGroup所属は能力証明になりません。guarantee 間の継承・包含は導入していません。
+能力証明は Addable 専用ではありません。例えば `sig negate<T>(T) -> T { require T guarantees Negatable }` と `func negate(x: T) { return (-x) }` も有効です。操作能力の実装には既存の `impl` を使用し、要求メソッドと型契約を検証します。内部implは従来どおり要求メソッドの充足を検証し、guaranteeへのregisterも引き続き禁止します。TypeGroup所属は能力証明になりません。
 
 `ginger/catalog/` の `math`・`cast`・`ordering`・`io`・`lazy` は `core/prelude.py` から自動で読み込みます。JSON の宣言は AST に変換され、ソースの宣言とともにシンボルを構築します。
 
@@ -1001,7 +1003,7 @@ print<Int>(x)
 | 型変数の束縛 | 通常のgeneric呼び出しでは全型引数を宣言順に指定。演算子はオペランドから解決 |
 | 型宣言・コンテナ | nominal type declarations、type aliases、Array は未実装 |
 | 型引数・ジェネリクス | TypeRef の再帰照合・置換に対応。一般的な variance、failure 型変数、overload、alpha-equivalence は未対応 |
-| guarantee の契約 | 明示した require を generic 本体の能力証明に使用。型・guarantee・method による既存 impl dispatch を維持し、継承・associated types・overload は未対応 |
+| guarantee の契約 | 明示した require を generic 本体の能力証明に使用。型・guarantee・method による既存 impl dispatch を維持し、単一継承に対応。複数継承・associated types・overload は未対応 |
 | failure の契約 | 型変数のTypeGroup条件と、条件の一致による上限検証に対応。ジェネリックfailuresetに対応し、一般的な条件論理は未対応。builtin 実装の自動推論はなく、print / IO の契約は未確定。未処理は警告 |
 | resolve | トップレベル／関数 local の var に対応。let・parameter、failureset handler、全種 failure を処理する handler、failure 値の取得構文は未対応 |
 | handled | 廃止済み。sig / func / builtin sig で指定するとエラー |

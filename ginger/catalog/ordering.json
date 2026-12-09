@@ -33,21 +33,21 @@
       "type": { "ref": "Int" },
       "guarantee": "Equatable",
       "methods": [
-        { "name": "eq", "builtin": "core.int.eq" }
+        { "name": "eq", "builtin": "core.ord.eq" }
       ]
     },
     {
       "type": { "ref": "Int64" },
       "guarantee": "Equatable",
       "methods": [
-        { "name": "eq", "builtin": "core.int.eq" }
+        { "name": "eq", "builtin": "core.ord.eq" }
       ]
     },
     {
       "type": { "ref": "Float" },
       "guarantee": "Equatable",
       "methods": [
-        { "name": "eq", "builtin": "core.float.eq" }
+        { "name": "eq", "builtin": "core.ord.eq" }
       ]
     },
     {

@@ -5,7 +5,7 @@ from .ast import TypeRef
 from .type_identity import type_identity_key
 from .numeric import widen_value
 from .symbols_builder import (build_symbols, normalize_types, ResolvedCall,
-                              instantiated_signature_failures, guarantee_method)
+                              instantiated_signature_failures, cmp_signature_contract, guarantee_method)
 from .typecheck import typecheck_program, resolve_typeref
 from .diagnostics import Diagnostics
 from .errors import EvalError
@@ -417,8 +417,9 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
                            and r.guarantee_name == resolved.deferred_guarantee)
         selected_type = resolved.type_bindings[requirement.type_var]
         owner = guarantee_method(syms.guarantees, resolved.deferred_guarantee, resolved.deferred_method)
-        resolved = replace(resolved, implementation=syms.impls.get(
-            (type_identity_key(selected_type), owner[0], resolved.deferred_method)))
+        implementation, projection = syms.resolve_method(
+            type_identity_key(selected_type), owner[0], resolved.deferred_method, resolved.comparison_projection)
+        resolved = replace(resolved, implementation=implementation, comparison_projection=projection)
     if checked.argument_order:
         indices = sorted(range(len(argument_results)), key=checked.argument_order.__getitem__)
         argument_results = [argument_results[i] for i in indices]
@@ -439,6 +440,8 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
         raise EvalError(f"function '{expr.callee}' has no resolved runtime implementation")
     sig = syms.sigs[expr.callee]
     declared = instantiated_signature_failures(syms, expr.callee, resolved.type_bindings)
+    if resolved.comparison_projection is not None:
+        declared |= cmp_signature_contract(syms, resolved.parameter_types[0]).concrete_failures()
     contract = builtin_failure_contract(declared,
                                        resolved.implementation,
                                        direct_builtin=sig.builtin is not None)
