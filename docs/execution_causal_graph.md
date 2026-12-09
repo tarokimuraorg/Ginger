@@ -23,7 +23,36 @@ graph = result.causal_graph
 print([node.label for node in graph.call_path(1)])
 print([node.label for node in graph.cause_chain(1)])
 print(graph.to_dot())
+
+# Readable diagnosis for the first failed value-producing statement
+print(result.explain_incomplete(1))
+# Or inspect any recorded failure by its event ID
+print(result.explain_failure(1))
 ```
+
+An incomplete statement diagnostic uses the recorded *direct* `cause_event_id`
+when available. If it is missing, the output explicitly says the direct cause
+was not recorded; it does not promote merely related failures to causes.
+
+### Fatal runtime errors
+
+Reading an uninitialized binding currently raises `EvalError`. That same
+exception now carries an optional `causal_trace` text field:
+
+```python
+from ginger.errors import EvalError
+from ginger.pipeline import run
+
+try:
+    run("var x: Float = div(1.0, 0.0)\\nprint<Float>(x)")
+except EvalError as error:
+    print(error)                # original error message
+    print(error.causal_trace)   # exact recorded failure and call path
+```
+
+The CLI prints this trace after the normal error. A fatal failure-contract
+violation with an event ID also prints a trace of the offending event.
+Existing exception types and runtime behavior remain unchanged.
 
 `to_dot()` returns text for Graphviz; Graphviz is not installed or executed by
 Ginger. Paths are immutable snapshots of the same execution, with IDs local to
