@@ -78,20 +78,130 @@ def satisfies_effect_requirements(typ, requirements, syms):
     return True
 
 
+def _structural_member_bindings(subject, member, bindings=None):
+    """Match a symbolic type subject against one concrete typegroup member.
+
+    Returning None proves a structural mismatch; unknown constraints remain
+    conservatively reachable. The matcher never treats a type name as a glob.
+    """
+    bindings = {} if bindings is None else dict(bindings)
+    if isinstance(subject, str):
+        previous = bindings.get(subject)
+        if previous is not None and previous != member:
+            return None
+        bindings[subject] = member
+        return bindings
+    if not isinstance(subject, TypeRef):
+        return None
+    if subject.symbolic:
+        return _structural_member_bindings(subject.name, member, bindings)
+    if subject.sigtype_name is not None:
+        return None  # No structural inference for an opaque computation contract.
+    if isinstance(member, str):
+        if subject.args or subject.name != member:
+            return None
+        return bindings
+    if not isinstance(member, tuple) or len(member) != 2:
+        return None
+    name, args = member
+    if subject.name != name or len(subject.args) != len(args):
+        return None
+    for pattern, concrete in zip(subject.args, args):
+        bindings = _structural_member_bindings(pattern, concrete, bindings)
+        if bindings is None:
+            return None
+    return bindings
+
+
+def _requirements_allow_bindings(requirements, bindings, syms):
+    """Only eliminate candidates disproved by known, concrete type constraints."""
+    for requirement in requirements:
+        subject = requirement.type_var
+        if isinstance(subject, str):
+            key = bindings.get(subject)
+        elif isinstance(subject, TypeRef):
+            concrete = bind_type(subject, {
+                name: type_from_identity(key) for name, key in bindings.items()
+            })
+            key = None if concrete.symbolic or any(
+                part.symbolic for part in concrete.args
+            ) else type_identity_key(concrete)
+        else:
+            key = None
+        if key is None:
+            continue
+        if isinstance(requirement, RequireIn):
+            if key not in syms.typegroups[requirement.group_name]:
+                return False
+        elif isinstance(requirement, RequireGuarantees):
+            capabilities = syms.type_guarantees.get(key, ())
+            if not any(guarantee_satisfies(
+                    syms.guarantees, owned, requirement.guarantee_name)
+                    for owned in capabilities):
+                return False
+    return True
+
+
+def _conditional_declarations_cover_unconditional(failure_id, declared, requires, syms):
+    """Prove every possible instantiation meets a declared condition.
+
+    A finite RequireIn bound makes the candidate space closed. Without one,
+    never erase an unconditional failure just because a group happens to
+    contain the implementations currently in the catalog.
+    """
+    conditions = [clause for clause in declared.conditional
+                  if clause.failure_id == failure_id
+                  and isinstance(clause.type_var, str)]
+    for subject in {clause.type_var for clause in conditions}:
+        group_bounds = [
+            syms.typegroups[req.group_name] for req in requires
+            if isinstance(req, RequireIn) and req.type_var == subject
+        ]
+        if not group_bounds:
+            continue
+        candidates = set.intersection(*(set(group) for group in group_bounds))
+        candidates = {
+            key for key in candidates
+            if _requirements_allow_bindings(requires, {subject: key}, syms)
+        }
+        if (candidates and all(any(
+                clause.type_var == subject
+                and clause.matches(key, syms.typegroups)
+                for clause in conditions)
+                for key in candidates)):
+            return True
+    return False
+
+
 def reachable_signature_contract(contract, requirements, syms):
     clauses = set()
     for clause in contract.conditional:
-        bounds = [req for req in requirements if req.type_var == clause.type_var]
-        if not bounds:
-            clauses.add(clause)
-            continue
-        # Only members of the condition's group can trigger this failure.
         members = syms.typegroups[clause.group_name]
-        reachable = {typ for typ in members if satisfies_effect_requirements(typ, bounds, syms)}
-        if reachable and reachable == members:
+        candidates = {
+            member: bindings for member in members
+            if (bindings := _structural_member_bindings(clause.type_var, member)) is not None
+        }
+        if not candidates:
+            # A concrete or structural subject cannot inhabit this group.
+            continue
+        reachable = {
+            member for member, bindings in candidates.items()
+            if _requirements_allow_bindings(requirements, bindings, syms)
+        }
+        if not reachable:
+            # Proven unreachable under the caller's available constraints.
+            continue
+        if reachable == members:
             clauses.add(clause)
         else:
-            clauses.update(CandidateFailure(clause.failure_id, clause.type_var, typ) for typ in reachable)
+            # The candidate must still be expressed in terms of the original
+            # symbolic subject. Retain the condition for structural subjects:
+            # there is no sound CandidateFailure for the inner U of Box<U>.
+            if isinstance(clause.type_var, str):
+                clauses.update(CandidateFailure(
+                    clause.failure_id, clause.type_var, member) for member in reachable)
+            else:
+                clauses.add(clause)
     return FailureContract(contract.unconditional, frozenset(clauses))
 
 
@@ -475,6 +585,15 @@ def typecheck_func_failures(syms) -> None:
         inferred_failures = analyze_local_statements(func.body.stmts, env, syms)
         declared_failures = signature_contract(syms, fname)
         missing = uncovered_contract(inferred_failures, declared_failures, syms.typegroups)
+        if missing.unconditional:
+            # A callee's unconditional failure may be conditional at a generic
+            # caller when the caller admits only a proven finite set of types.
+            # Keep it unless every reachable type is covered by the declaration.
+            remaining = frozenset(
+                fid for fid in missing.unconditional
+                if not _conditional_declarations_cover_unconditional(
+                    fid, declared_failures, syms.sigs[fname].requires, syms))
+            missing = FailureContract(remaining, missing.conditional)
         if missing.potential_failures():
             def describe(contract):
                 names = [f.value for f in contract.unconditional]
