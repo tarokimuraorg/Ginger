@@ -249,8 +249,8 @@ var b: Float = risky()
             graph.call_path(1)[-2].node_id, graph.call_path(2)[-2].node_id)
         self.assertIn("Origin source: line 3, column 23:", result.explain_failure(1))
         self.assertIn("Origin source: line 3, column 23:", result.explain_failure(2))
-        self.assertIn("Value source: line 4, column 1:", result.explain_incomplete(1))
-        self.assertIn("Value source: line 5, column 1:", result.explain_incomplete(3))
+        self.assertIn("Value source: line 4, column 1:", result.explain_incomplete(2))
+        self.assertIn("Value source: line 5, column 1:", result.explain_incomplete(4))
 
     def test_programmatically_constructed_ast_has_no_fake_source_position(self):
         from ginger.ast import Program, VarDecl, TypeRef, CallExpr, PosArg, FloatLit
