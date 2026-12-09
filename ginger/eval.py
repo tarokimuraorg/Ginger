@@ -149,6 +149,7 @@ def _eval_program_with_context(prog, context: RuntimeContext, environment=None) 
     token = _active_runtime.set(context)
     scope_token = _statement_scope.set("<program>")
     try:
+        context.source_text = getattr(prog, "source_text", None)
         with context.call("<program>"):
             return _eval_program(prog, {} if environment is None else environment)
     finally:
@@ -209,9 +210,13 @@ def record_incomplete(stmt, index, result):
     if isinstance(result.value_result, NoValue):
         context = _active_runtime.get()
         call_id = context.current_call_id
+        source_pos = getattr(stmt, "source_pos", None)
+        if source_pos is None:
+            source_pos = getattr(getattr(stmt, "expr", None), "source_pos", None)
         context.record_incomplete(call_id, _statement_scope.get(), index,
                                   type(stmt).__name__, result.related_event_ids,
-                                  cause_event_id=result.cause_event_id)
+                                  cause_event_id=result.cause_event_id,
+                                  source_pos=source_pos)
 
 
 def eval_binding_statement(stmt, env, syms, outer=None):
@@ -291,11 +296,13 @@ def eval_expr(expr: Expr, env: Dict[str, Binding], syms, outer: Optional[Dict[st
                     and binding.parameter_call_id == context.current_call_id
                     and context.get_event(binding.cause_event_id).status is FailureStatus.UNRESOLVED):
                 return EvalResult(NoValue(), binding.related_event_ids, binding.cause_event_id)
+            use_id = context.record_failed_value_use(
+                context.current_call_id, expr.name, binding.cause_event_id,
+                source_pos=expr.source_pos)
             raise EvalError(
                 f"cannot read uninitialized binding '{expr.name}' "
                 f"(cause event IDs: {binding.related_event_ids})",
-                causal_trace=context.causal_graph.explain_failure(
-                    binding.cause_event_id, value_use=f"binding '{expr.name}'"))
+                causal_trace=context.causal_graph.explain_value_use(use_id))
         if binding is not None:
             value = binding.value
             # Host-constructed unchecked ASTs retain their low-level semantics.
@@ -476,7 +483,8 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
     context = _active_runtime.get()
     result = invoke_builtin(resolved.implementation, args, contract, context, context.current_call_id,
                             return_type=resolved.return_type, parameter_types=resolved.parameter_types,
-                            comparison_projection=resolved.comparison_projection)
+                            comparison_projection=resolved.comparison_projection,
+                            source_pos=expr.source_pos)
     return EvalResult(result.value_result, tuple(dict.fromkeys((*related_ids, *result.related_event_ids))), result.cause_event_id)
 
 
