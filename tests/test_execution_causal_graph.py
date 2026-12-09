@@ -582,5 +582,96 @@ var b: Float = mul<Float>(a, 3.0)""")
         self.assertNotIn("private", repr(result.failure_inputs))
 
 
+class BoundedSuccessfulLineageTests(unittest.TestCase):
+    def test_observed_input_traces_two_successful_computations(self):
+        source = """var a: Float = add<Float>(5.0, 10.0)
+var b: Float = mul<Float>(a, 2.0)
+var c: Float = div(b, 0.0)"""
+        result = run(source)
+        self.assertEqual(len(result.failure_history), 1)
+        self.assertEqual(len(result.failure_inputs), 2)
+        origin = result.failure_inputs[0].value_origin
+        self.assertIsNotNone(origin)
+        self.assertEqual((origin.kind, origin.label, origin.write_id),
+                         ("binding_write", "b", 2))
+        self.assertEqual((origin.parents[0].kind, origin.parents[0].label),
+                         ("builtin", "mul"))
+        self.assertEqual((origin.parents[0].parents[0].kind,
+                          origin.parents[0].parents[0].write_id),
+                         ("binding_write", 1))
+        self.assertEqual(origin.parents[0].parents[0].parents[0].label, "add")
+        graph = result.causal_graph
+        self.assertIn(
+            CausalEdge("origin:1:root", "input:1", "provided_value"), graph.edges)
+        self.assertIn(
+            CausalEdge("origin:1:root.1", "origin:1:root", "contributed_value"),
+            graph.edges)
+        trace = result.explain_failure(1)
+        self.assertIn("Value lineage (bounded, not causal blame):", trace)
+        self.assertIn("binding_write: b [write #2]", trace)
+        self.assertIn("binding_write: a [write #1]", trace)
+        self.assertNotIn("contributed_value -> failure", trace)
+
+    def test_dynamic_writes_disambiguate_repeated_source_sites(self):
+        source = """sig make(Float) -> Float { failure { FloatOverflow, FloatUnderflow } }
+func make(p: Float) { return add<Float>(p, 1.0) }
+var a: Float = make(1.0)
+var b: Float = make(2.0)
+var x: Float = div(a,0.0)
+var y: Float = div(b,0.0)"""
+        result = run(source)
+        self.assertEqual(len(result.failure_history), 2)
+        left = result.failure_inputs[0].value_origin
+        right = result.failure_inputs[2].value_origin
+        self.assertNotEqual(left.write_id, right.write_id)
+        self.assertNotEqual(
+            left.parents[0].parents[0].call_id,
+            right.parents[0].parents[0].call_id)
+        # Both calls executed the same source line, but the instances differ.
+        self.assertIn("call: make", result.explain_failure(1))
+        self.assertIn("call: make", result.explain_failure(2))
+
+    def test_latest_reassignment_replaces_value_lineage(self):
+        source = """var a: Float = add<Float>(1.0, 2.0)
+a = 5.0
+var b: Float = div(a,0.0)"""
+        result = run(source)
+        origin = result.failure_inputs[0].value_origin
+        self.assertEqual(origin.kind, "binding_write")
+        self.assertEqual(origin.source_pos, source.index("a = 5.0"))
+        self.assertEqual(origin.parents[0].kind, "literal")
+        self.assertFalse(any("builtin: add" in node.label
+                             for node in result.causal_graph.nodes
+                             if node.kind == "value_origin"))
+
+    def test_lineage_bounded_for_long_successful_chain(self):
+        lines = ["var a: Float = 1.0"]
+        for _ in range(22):
+            lines.append("a = add<Float>(a, 1.0)")
+        lines.append("var x: Float = div(a, 0.0)")
+        result = run("\n".join(lines))
+        self.assertEqual(len(result.failure_inputs), 2)
+        origin_nodes = [node for node in result.causal_graph.nodes
+                        if node.kind == "value_origin"]
+        self.assertLessEqual(len(origin_nodes), 125)
+        self.assertTrue(any("lineage truncated" in node.label for node in origin_nodes))
+        self.assertEqual(len(result.failure_history), 1)
+
+    def test_no_operand_payload_is_stored_in_origin_records(self):
+        result = run('var private: String = "my-private-value"\n'
+                     'var x: Float = div(1.0,0.0)')
+        self.assertNotIn("my-private-value", repr(result.failure_inputs))
+        self.assertNotIn("my-private-value", repr(result.causal_graph.nodes))
+
+    def test_success_only_execution_has_no_persisted_lineage_graph(self):
+        result = run("""var a: Float = add<Float>(1.0,2.0)
+var b: Float = add<Float>(a,3.0)""")
+        self.assertEqual(result.failure_inputs, ())
+        self.assertFalse(any(node.kind == "value_origin"
+                             for node in result.causal_graph.nodes))
+        self.assertIsNotNone(result.environment["b"].value_origin)
+
+
+
 if __name__ == "__main__":
     unittest.main()
