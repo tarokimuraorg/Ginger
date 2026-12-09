@@ -135,9 +135,11 @@ var result: Float = f()
         result = run(source)
         self.assertIsNone(result.contract_violation)
         self.assertEqual(len(result.failure_history), 1)
-        self.assertEqual(len(result.incomplete_statements), 2)
+        # The local write, the missing return, and the caller's binding
+        # are separate incomplete observations of the same failure event.
+        self.assertEqual(len(result.incomplete_statements), 3)
         self.assertEqual(result.failed_value_uses, ())
-        trace = result.explain_incomplete(2)
+        trace = result.explain_incomplete(3)
         self.assertIn("Failure #1: DivideByZero", trace)
         self.assertIn("Call path: <program> -> f", trace)
         self.assertIn("binding_read: x", trace)
