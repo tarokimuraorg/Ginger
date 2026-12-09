@@ -448,7 +448,7 @@ def eval_user_func(fname: str, args: list[Value], syms, caller_env: Dict[str, Bi
             context.validate_function_exit(frame.call_id)
             return trace_missing(
                 EvalResult(result.value_result, ids, result.cause_event_id,
-                           result.flow_id),
+                           result.flow_id, value_origin=result.value_origin),
                 "function_result", fname, source_pos=frame.source_pos)
         finally:
             _statement_scope.reset(token)
