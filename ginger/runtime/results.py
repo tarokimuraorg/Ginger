@@ -6,7 +6,8 @@ from typing import Any, Mapping
 
 from .failures import FailureEvent, FailureStatus
 from .value_contract import ValueContractViolationSnapshot
-from .context import CallFrame, IncompleteStatement, FailedValueUse
+from .context import (CallFrame, IncompleteStatement, FailedValueUse,
+                      ValueFlowStep, ValueRecovery)
 from ginger.core.failure_spec import FailureId, FailureSet
 
 
@@ -86,12 +87,16 @@ class ExecutionResult:
     value_contract_violation: ValueContractViolationSnapshot | None = None
     failed_value_uses: tuple[FailedValueUse, ...] = ()
     source_text: str | None = field(default=None, repr=False, compare=False)
+    value_flow_steps: tuple[ValueFlowStep, ...] = ()
+    value_recoveries: tuple[ValueRecovery, ...] = ()
 
     def __post_init__(self):
         object.__setattr__(self, "environment", MappingProxyType(dict(self.environment)))
         object.__setattr__(self, "failure_history", tuple(self.failure_history))
         object.__setattr__(self, "incomplete_statements", tuple(self.incomplete_statements))
         object.__setattr__(self, "failed_value_uses", tuple(self.failed_value_uses))
+        object.__setattr__(self, "value_flow_steps", tuple(self.value_flow_steps))
+        object.__setattr__(self, "value_recoveries", tuple(self.value_recoveries))
         object.__setattr__(self, "call_frames", MappingProxyType(dict(self.call_frames)))
 
     @classmethod
@@ -102,7 +107,8 @@ class ExecutionResult:
                    context.call_frames,
                    ContractViolationSnapshot.from_violation(violation) if violation else None,
                    ValueContractViolationSnapshot.from_violation(value_violation) if value_violation else None,
-                   context.failed_value_uses, context.source_text)
+                   context.failed_value_uses, context.source_text,
+                   context.value_flow_steps, context.value_recoveries)
 
     @property
     def unresolved_events(self) -> tuple[FailureEvent, ...]:
@@ -115,7 +121,8 @@ class ExecutionResult:
         from .causal_graph import CausalGraph
         return CausalGraph.from_history(
             self.call_frames, self.failure_history, self.incomplete_statements,
-            source_text=self.source_text, failed_value_uses=self.failed_value_uses)
+            source_text=self.source_text, failed_value_uses=self.failed_value_uses,
+            value_flow_steps=self.value_flow_steps, value_recoveries=self.value_recoveries)
 
     def explain_failure(self, event_id: int) -> str:
         """Human-readable trace for one recorded failure event."""
@@ -128,3 +135,7 @@ class ExecutionResult:
     def explain_value_use(self, ordinal: int) -> str:
         """Trace a failed binding read (1-based)."""
         return self.causal_graph.explain_value_use(ordinal)
+
+    def explain_recovery(self, ordinal: int) -> str:
+        """Describe an observed handler-produced replacement value (1-based)."""
+        return self.causal_graph.explain_recovery(ordinal)
