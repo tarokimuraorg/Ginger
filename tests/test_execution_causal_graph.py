@@ -370,7 +370,7 @@ class MissingValueFlowTests(unittest.TestCase):
 
     def test_missing_value_is_passed_through_function_argument_and_return(self):
         source = """
-sig relay(p: Float) -> Float {
+sig relay(Float) -> Float {
     failure { DivideByZero, FloatOverflow, FloatUnderflow }
 }
 func relay(p: Float) { return p }
