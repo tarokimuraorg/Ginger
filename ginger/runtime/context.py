@@ -55,6 +55,7 @@ class IncompleteStatement:
     # A direct NoValue cause; other related events are not necessarily causal.
     cause_event_id: int | None = None
     source_pos: int | None = field(default=None, compare=False)
+    flow_id: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,31 @@ class FailedValueUse:
     call_id: int
     name: str
     cause_event_id: int
+    source_pos: int | None = field(default=None, compare=False)
+    flow_id: int | None = field(default=None, compare=False)
+
+
+@dataclass(frozen=True)
+class ValueFlowStep:
+    """One observed transit of the same missing value, not an instruction log."""
+    step_id: int
+    call_id: int
+    failure_event_id: int
+    kind: str
+    label: str
+    previous_step_id: int | None = None
+    source_pos: int | None = field(default=None, compare=False)
+
+
+@dataclass(frozen=True)
+class ValueRecovery:
+    """A handler actually produced a replacement value, not an I/O rollback."""
+    recovery_id: int
+    call_id: int
+    failure_event_id: int
+    kind: str
+    label: str
+    previous_step_id: int | None = None
     source_pos: int | None = field(default=None, compare=False)
 
 
@@ -91,6 +117,8 @@ class RuntimeContext:
         self._calls: dict[int, CallFrame] = {}
         self._incomplete_statements: list[IncompleteStatement] = []
         self._failed_value_uses: list[FailedValueUse] = []
+        self._value_flow_steps: list[ValueFlowStep] = []
+        self._value_recoveries: list[ValueRecovery] = []
         self._binding_writes: dict[tuple[int, str], BindingWrite] = {}
         self._handler_writes = {}
         self._current_call: ContextVar[int | None] = ContextVar("ginger_current_call", default=None)
@@ -164,8 +192,11 @@ class RuntimeContext:
     def record_incomplete(self, call_id: int, scope: str, index: int,
                           kind: str, event_ids: tuple[int, ...],
                           *, cause_event_id: int | None = None,
-                          source_pos: int | None = None) -> None:
+                          source_pos: int | None = None,
+                          flow_id: int | None = None) -> None:
         self.get_call(call_id)
+        if flow_id is not None:
+            self._validate_flow(flow_id, cause_event_id)
         if not event_ids:
             raise ValueError("incomplete statement requires a failure cause")
         for event_id in event_ids:
@@ -173,19 +204,63 @@ class RuntimeContext:
         if cause_event_id is not None and cause_event_id not in event_ids:
             raise ValueError("direct cause must be a related event")
         self._incomplete_statements.append(IncompleteStatement(
-            call_id, scope, index, kind, tuple(event_ids), cause_event_id, source_pos))
+            call_id, scope, index, kind, tuple(event_ids), cause_event_id, source_pos, flow_id))
 
     @property
     def failed_value_uses(self) -> tuple[FailedValueUse, ...]:
         return tuple(self._failed_value_uses)
 
     def record_failed_value_use(self, call_id: int, name: str,
-                                cause_event_id: int, *, source_pos: int | None = None) -> int:
+                                cause_event_id: int, *, source_pos: int | None = None,
+                                flow_id: int | None = None) -> int:
         self.get_call(call_id)
         self.get_event(cause_event_id)
+        if flow_id is not None:
+            self._validate_flow(flow_id, cause_event_id)
         self._failed_value_uses.append(
-            FailedValueUse(call_id, name, cause_event_id, source_pos))
+            FailedValueUse(call_id, name, cause_event_id, source_pos, flow_id))
         return len(self._failed_value_uses)
+
+    @property
+    def value_flow_steps(self) -> tuple[ValueFlowStep, ...]:
+        return tuple(self._value_flow_steps)
+
+    @property
+    def value_recoveries(self) -> tuple[ValueRecovery, ...]:
+        return tuple(self._value_recoveries)
+
+    def _validate_flow(self, step_id: int, failure_event_id: int | None) -> None:
+        if not 1 <= step_id <= len(self._value_flow_steps):
+            raise ValueError("missing-value flow references an unknown step")
+        if self._value_flow_steps[step_id - 1].failure_event_id != failure_event_id:
+            raise ValueError("missing-value flow refers to a different failure")
+
+    def record_value_flow(self, call_id: int, failure_event_id: int, kind: str,
+                          label: str, *, previous_step_id: int | None = None,
+                          source_pos: int | None = None) -> int:
+        self.get_call(call_id)
+        self.get_event(failure_event_id)
+        if previous_step_id is not None:
+            self._validate_flow(previous_step_id, failure_event_id)
+        step_id = len(self._value_flow_steps) + 1
+        self._value_flow_steps.append(ValueFlowStep(
+            step_id, call_id, failure_event_id, kind, label, previous_step_id,
+            source_pos))
+        return step_id
+
+    def record_value_recovery(self, call_id: int, failure_event_id: int,
+                              kind: str, label: str, *,
+                              previous_step_id: int | None = None,
+                              source_pos: int | None = None) -> int:
+        self.get_call(call_id)
+        self.get_event(failure_event_id)
+        if previous_step_id is not None:
+            self._validate_flow(previous_step_id, failure_event_id)
+        recovery_id = len(self._value_recoveries) + 1
+        self._value_recoveries.append(ValueRecovery(
+            recovery_id, call_id, failure_event_id, kind, label,
+            previous_step_id, source_pos))
+        return recovery_id
 
     @property
     def next_event_id(self) -> int:
@@ -205,7 +280,8 @@ class RuntimeContext:
         from .causal_graph import CausalGraph
         return CausalGraph.from_history(
             self.call_frames, self.failure_history, self.incomplete_statements,
-            source_text=self.source_text, failed_value_uses=self.failed_value_uses)
+            source_text=self.source_text, failed_value_uses=self.failed_value_uses,
+            value_flow_steps=self.value_flow_steps, value_recoveries=self.value_recoveries)
 
     @property
     def call_frames(self) -> Mapping[int, CallFrame]:
