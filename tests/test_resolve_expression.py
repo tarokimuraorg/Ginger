@@ -1,6 +1,6 @@
 import unittest
 
-from ginger.errors import EvalError, TypecheckError
+from ginger.errors import TypecheckError
 from ginger.eval import _eval_program_with_context, UninitializedBinding
 from ginger.runtime.context import RuntimeContext
 from ginger.runtime.failures import FailureStatus
@@ -78,12 +78,12 @@ class ResolveExpressionTests(unittest.TestCase):
         self.assertEqual([e.status for e in context.failure_history], [FailureStatus.RESOLVED] * 2)
         self.assertEqual(context.get_event(2).caused_by, 1)
 
-    def test_fatal_handler_local_read_preserves_failure_history(self):
+    def test_missing_handler_local_value_preserves_failure_history(self):
         program, _ = checked("let z: Float = resolve div(1.0,0.0) { DivideByZero { "
                              "let a: Float = div(2.0,0.0) return a } }")
         context = RuntimeContext()
-        with self.assertRaisesRegex(EvalError, "uninitialized"):
-            _eval_program_with_context(program, context, {})
+        env = _eval_program_with_context(program, context, {})
+        self.assertEqual(env["z"].cause_event_id, 2)
         self.assertEqual([e.status for e in context.failure_history], [FailureStatus.UNRESOLVED] * 2)
         self.assertEqual(context.get_event(2).caused_by, 1)
 
@@ -134,10 +134,11 @@ print<Float>(add<Float>(calculate(), resolve div(1.0,0.0) { DivideByZero { retur
             with self.assertRaisesRegex(TypecheckError, missing):
                 checked(f'sig f() -> Float {{ failure {{ {failures} }} }}\nfunc f() {{ {body} }}')
 
-    def test_fatal_read_not_caught(self):
-        with self.assertRaisesRegex(EvalError, 'uninitialized'):
-            self.run_source('var x: Float = div(1.0,0.0)\n'
+    def test_read_of_missing_value_can_be_resolved(self):
+        env, ctx, _ = self.run_source('var x: Float = div(1.0,0.0)\n'
                 'let y: Float = resolve x { DivideByZero { return 0.0 } }')
+        self.assertEqual(env['y'].value, 0.0)
+        self.assertEqual(ctx.get_event(1).status, FailureStatus.RESOLVED)
 
     def test_thunk_and_function_return_in_handler(self):
         _, context, out = self.run_source('sigtype DeferredDivision() -> Float { failure { DivideByZero,FloatOverflow,FloatUnderflow } }\nsig f() -> Float { failure { Never } }\n'

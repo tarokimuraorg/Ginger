@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import ginger.eval as evaluator
 from ginger.core.failure_spec import FailureId
-from ginger.errors import EvalError, TypecheckError
+from ginger.errors import TypecheckError
 from ginger.runtime.context import RuntimeContext
 from ginger.runtime.failures import FailureStatus, FailureContractViolation
 from ginger.runtime.results import EvalResult, NoValue, Value
@@ -138,23 +138,23 @@ class FailedArgumentRecoveryTests(unittest.TestCase):
         self.assertEqual(out, '10.0\n')
         self.assert_events(context)
 
-    def test_snapshot_read_in_same_frame_remains_fatal(self):
+    def test_snapshot_read_in_same_frame_propagates(self):
         source = ('sigtype DeferredFloat() -> Float { failure { Never } }\nsig capture(Float) -> Float {}\nfunc capture(x: Float) {\n'
                   'var t: Thunk<DeferredFloat> = thunk(x)\nreturn force(t) }\n'
                   'var result: Float = capture(div(1.0,0.0))')
         context = RuntimeContext()
-        with self.assertRaisesRegex(EvalError, "uninitialized binding 'x'"):
-            evaluator._eval_program_with_context(checked(source)[0], context)
+        evaluator._eval_program_with_context(checked(source)[0], context)
+        self.assertEqual(context.incomplete_statements[-1].related_event_ids, (1,))
         self.assert_events(context)
         self.assertIsNone(context.last_contract_violation)
 
-    def test_resolved_parameter_read_remains_fatal(self):
+    def test_resolved_parameter_still_has_no_value(self):
         source = ('sig recover(Float) -> Float {}\nfunc recover(x: Float) {\n'
                   'var y: Float = resolve x { DivideByZero { return 3.0 } }\n'
                   'return x }\nvar result: Float = recover(div(1.0,0.0))')
         context = RuntimeContext()
-        with self.assertRaisesRegex(EvalError, "uninitialized binding 'x'"):
-            evaluator._eval_program_with_context(checked(source)[0], context)
+        evaluator._eval_program_with_context(checked(source)[0], context)
+        self.assertEqual(context.incomplete_statements[-1].related_event_ids, (1,))
         self.assert_events(context, (1,))
 
     def test_resolved_snapshot_does_not_restore_value(self):
@@ -163,15 +163,15 @@ class FailedArgumentRecoveryTests(unittest.TestCase):
                   'var y: Float = resolve x { DivideByZero { return 3.0 } }\nreturn t }\n'
                   'var t: Thunk<DeferredFloat> = capture(div(1.0,0.0))\nprint<Float>(force(t))')
         context = RuntimeContext()
-        with self.assertRaisesRegex(EvalError, "uninitialized binding 'x'"):
-            evaluator._eval_program_with_context(checked(source)[0], context)
+        evaluator._eval_program_with_context(checked(source)[0], context)
+        self.assertEqual(context.incomplete_statements[-1].related_event_ids, (1,))
         self.assert_events(context, (1,))
 
     def test_failed_local_write_is_not_a_parameter(self):
         source = 'sig copy(Float) -> Float {}\nfunc copy(x: Float) { var y: Float = x\nreturn y }\n'
         context = RuntimeContext()
-        with self.assertRaisesRegex(EvalError, "uninitialized binding 'y'"):
-            evaluator._eval_program_with_context(checked(source + 'var result: Float = copy(div(1.0,0.0))')[0], context)
+        evaluator._eval_program_with_context(checked(source + 'var result: Float = copy(div(1.0,0.0))')[0], context)
+        self.assertEqual(context.incomplete_statements[-1].related_event_ids, (1,))
         self.assert_events(context)
 
     def test_wrapper_ignore_never_is_rejected(self):

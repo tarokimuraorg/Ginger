@@ -5,7 +5,7 @@ from .ast import TypeRef
 from .type_identity import type_identity_key
 from .numeric import widen_value
 from .symbols_builder import (build_symbols, normalize_types, ResolvedCall,
-                              instantiated_signature_failures, guarantee_method)
+                              instantiated_signature_failures, cmp_signature_contract, guarantee_method)
 from .typecheck import typecheck_program, resolve_typeref
 from .diagnostics import Diagnostics
 from .errors import EvalError
@@ -56,16 +56,11 @@ class Cell:
 
 @dataclass(frozen=True)
 class UninitializedBinding:
-    """Missing value with related events and an explicit failed-write cause.
-
-    Only live failed parameters carry parameter_call_id; ordinary writes and
-    Thunk snapshots cannot propagate a missing value through identifier reads.
-    """
+    """Missing value with the cause and related events from its write."""
     mutable: bool
     typ: TypeRef
     related_event_ids: tuple[int, ...]
     cause_event_id: int
-    parameter_call_id: int | None = None
     flow_id: int | None = field(default=None, compare=False)
 
 Binding = Cell | UninitializedBinding
@@ -82,17 +77,6 @@ class FunctionEnv(dict):
         snapshot = FunctionEnv(self.type_bindings, self)
         snapshot.call_frame_id = self.call_frame_id
         return snapshot
-
-
-def thunk_snapshot(env):
-    """Captured missing values stay fatal, even when forced in the owning call."""
-    if env is None:
-        return None
-    snapshot = env.copy()
-    for name, binding in snapshot.items():
-        if isinstance(binding, UninitializedBinding):
-            snapshot[name] = replace(binding, parameter_call_id=None)
-    return snapshot
 
 
 def instantiated_type(typ, env, syms):
@@ -221,10 +205,10 @@ def eval_resolve_statement(stmt: ResolveStmt, env, syms):
 
         with context.handler_binding_scope(stmt.target):
             try:
-                context.run_handler(event_id, recover)
+                context.run_handler(event_id, recover, binding_recovery=True)
             finally:
                 env[stmt.target] = local[stmt.target]
-        if context.binding_write(stmt.target).successful_writes > write.successful_writes:
+        if isinstance(env[stmt.target], Cell):
             context.resolve(event_id)
             before = write_binding if isinstance(write_binding, UninitializedBinding) else None
             context.record_value_recovery(
@@ -344,22 +328,12 @@ def eval_expr(expr: Expr, env: Dict[str, Binding], syms, outer: Optional[Dict[st
         if binding is None and outer is not None:
             binding = outer.get(expr.name)
         if isinstance(binding, UninitializedBinding):
-            context = _active_runtime.get()
-            if (binding is env.get(expr.name)
-                    and binding.parameter_call_id is not None
-                    and binding.parameter_call_id == context.current_call_id
-                    and context.get_event(binding.cause_event_id).status is FailureStatus.UNRESOLVED):
-                return trace_missing(
-                    EvalResult(NoValue(), binding.related_event_ids,
-                               binding.cause_event_id, binding.flow_id),
-                    "parameter_read", expr.name, source_pos=expr.source_pos)
-            use_id = context.record_failed_value_use(
-                context.current_call_id, expr.name, binding.cause_event_id,
-                source_pos=expr.source_pos, flow_id=binding.flow_id)
-            raise EvalError(
-                f"cannot read uninitialized binding '{expr.name}' "
-                f"(cause event IDs: {binding.related_event_ids})",
-                causal_trace=context.causal_graph.explain_value_use(use_id))
+            # PR #108: all identifier reads propagate NoValue.
+            # Preserve the direct cause while recording the observed route.
+            return trace_missing(
+                EvalResult(NoValue(), binding.related_event_ids,
+                           binding.cause_event_id, binding.flow_id),
+                "binding_read", expr.name, source_pos=expr.source_pos)
         if binding is not None:
             value = binding.value
             # Host-constructed unchecked ASTs retain their low-level semantics.
@@ -424,7 +398,7 @@ def eval_user_func(fname: str, args: list[Value], syms, caller_env: Dict[str, Bi
                     frame.call_id, binding.cause_event_id, "parameter", name,
                     previous_step_id=binding.flow_id, source_pos=frame.source_pos)
                 local[name] = replace(
-                    binding, parameter_call_id=frame.call_id, flow_id=flow_id)
+                    binding, flow_id=flow_id)
         token = _statement_scope.set(fname)
         try:
             return_source = TypeRef("Unit")
@@ -463,7 +437,7 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
             raise EvalError("thunk expects exactly 1 argument")
         arg_expr = expr.args[0].expr
         contract = expression_type(expr, env, syms, outer).latent_failures
-        return EvalResult(ProducedValue(ThunkValue(arg_expr, thunk_snapshot(env), outer, contract)))
+        return EvalResult(ProducedValue(ThunkValue(arg_expr, env.copy(), outer, contract)))
     
     # --- force (強制実行)---
     if expr.callee == "force":
@@ -481,8 +455,7 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
         first_event_id = context.next_event_id
         forced = eval_expr(v.expr, v.env, syms, v.outer)
         # The latent effect describes failures produced by this evaluation.
-        # Reading a captured uninitialized binding raises EvalError above;
-        # it does not produce a new event or reach this contract check.
+        # A captured NoValue carries its existing cause across force.
         event_ids = tuple(event.event_id for event in context.failure_history
                           if event.event_id >= first_event_id)
         public_contract = expression_type(expr.args[0].expr, env, syms, outer).latent_failures
@@ -557,8 +530,9 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
                            and r.guarantee_name == resolved.deferred_guarantee)
         selected_type = resolved.type_bindings[requirement.type_var]
         owner = guarantee_method(syms.guarantees, resolved.deferred_guarantee, resolved.deferred_method)
-        resolved = replace(resolved, implementation=syms.impls.get(
-            (type_identity_key(selected_type), owner[0], resolved.deferred_method)))
+        implementation, projection = syms.resolve_method(
+            type_identity_key(selected_type), owner[0], resolved.deferred_method, resolved.comparison_projection)
+        resolved = replace(resolved, implementation=implementation, comparison_projection=projection)
     if checked.argument_order:
         indices = sorted(range(len(argument_results)), key=checked.argument_order.__getitem__)
         argument_results = [argument_results[i] for i in indices]
@@ -607,6 +581,8 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
         raise EvalError(f"function '{expr.callee}' has no resolved runtime implementation")
     sig = syms.sigs[expr.callee]
     declared = instantiated_signature_failures(syms, expr.callee, resolved.type_bindings)
+    if resolved.comparison_projection is not None:
+        declared |= cmp_signature_contract(syms, resolved.parameter_types[0]).concrete_failures()
     contract = builtin_failure_contract(declared,
                                        resolved.implementation,
                                        direct_builtin=sig.builtin is not None)
