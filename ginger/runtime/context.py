@@ -52,7 +52,7 @@ class IncompleteStatement:
     related_event_ids: tuple[int, ...]
     # A direct NoValue cause; other related events are not necessarily causal.
     cause_event_id: int | None = None
-    source_pos: int | None = None
+    source_pos: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -60,7 +60,7 @@ class FailedValueUse:
     call_id: int
     name: str
     cause_event_id: int
-    source_pos: int | None = None
+    source_pos: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
