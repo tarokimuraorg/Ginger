@@ -100,3 +100,10 @@ class ExecutionResult:
     def unresolved_events(self) -> tuple[FailureEvent, ...]:
         return tuple(event for event in self.failure_history
                      if event.status is FailureStatus.UNRESOLVED)
+
+    @property
+    def causal_graph(self):
+        """A read-only execution map derived from this result snapshot."""
+        from .causal_graph import CausalGraph
+        return CausalGraph.from_history(
+            self.call_frames, self.failure_history, self.incomplete_statements)
