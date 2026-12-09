@@ -93,8 +93,10 @@ class CausalGraph:
             if event.caused_by is not None:
                 if event.caused_by not in event_ids:
                     raise ValueError("failure references an unknown cause")
+                # caused_by is currently set by run_handler: it records the
+                # handler's target, NOT proof of a data/semantic cause.
                 edges.append(CausalEdge(
-                    f"failure:{event.caused_by}", node_id, "causes"))
+                    f"failure:{event.caused_by}", node_id, "handling_context"))
 
         for ordinal, statement in enumerate(statements, start=1):
             if statement.call_id not in call_ids:
@@ -153,18 +155,30 @@ class CausalGraph:
         return tuple(reversed(path))
 
     def cause_chain(self, event_id: int) -> tuple[CausalNode, ...]:
-        """Explicit caused_by chain only, ordered from oldest to newest."""
+        """Only real failure-to-failure causal edges, never handler context.
+
+        At present there are no explicit inter-failure causal edges in the
+        runtime. Keep this API reserved for evidence-backed causality.
+        """
+        index = {node.node_id: node for node in self.nodes}
+        node_id = f"failure:{event_id}"
+        if node_id not in index:
+            raise KeyError(event_id)
+        return (index[node_id],)
+
+    def handling_chain(self, event_id: int) -> tuple[CausalNode, ...]:
+        """Observed nesting of failure handlers, not a root-cause chain."""
         index = {node.node_id: node for node in self.nodes}
         node_id = f"failure:{event_id}"
         if node_id not in index:
             raise KeyError(event_id)
         parents = {edge.target: edge.source for edge in self.edges
-                   if edge.kind == "causes"}
+                   if edge.kind == "handling_context"}
         path = []
         seen = set()
         while node_id is not None:
             if node_id in seen:
-                raise ValueError("failure cause graph contains a cycle")
+                raise ValueError("failure handling graph contains a cycle")
             seen.add(node_id)
             path.append(index[node_id])
             node_id = parents.get(node_id)
@@ -179,7 +193,7 @@ class CausalGraph:
         """
         path = self.call_path(event_id)
         failure = path[-1]
-        lineage = self.cause_chain(event_id)
+        handling = self.handling_chain(event_id)
         calls = " -> ".join(node.label for node in path[:-1])
         lines = [
             f"Failure #{event_id}: {failure.label} [{failure.status}]",
@@ -188,10 +202,10 @@ class CausalGraph:
         origin_location = self.source_location(failure.source_pos)
         if origin_location:
             lines.append(f"  Origin source: {origin_location}")
-        if len(lineage) > 1:
+        if len(handling) > 1:
             lines.append(
-                "  Explicit cause chain: "
-                + " -> ".join(node.node_id for node in lineage))
+                "  Handling context (not a causal claim): "
+                + " -> ".join(node.node_id for node in handling))
         if value_use is not None:
             lines.append(f"  Value required at: {value_use}")
         use_location = self.source_location(value_pos)
