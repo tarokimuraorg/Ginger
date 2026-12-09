@@ -254,7 +254,7 @@ var b: Float = risky()
 
     def test_source_locations_do_not_change_failure_event_semantic_equality(self):
         left = run("var x: Float = div(1.0,0.0)")
-        right = run("var x: Float = div( 1.0,0.0)")
+        right = run("var x: Float =  div(1.0,0.0)")
         self.assertNotEqual(
             left.failure_history[0].source_pos, right.failure_history[0].source_pos)
         self.assertEqual(left.failure_history, right.failure_history)
