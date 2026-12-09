@@ -411,6 +411,13 @@ def eval_user_func(fname: str, args: list[Value], syms, caller_env: Dict[str, Bi
     with context.call(fname, contract, type_bindings=resolved.type_bindings,
                       source_pos=_active_call_site.get()) as frame:
         local.call_frame_id = frame.call_id
+        for (name, binding), arg_origin in zip(
+                tuple(local.items()), _active_parameter_origins.get()):
+            if isinstance(binding, Cell):
+                local[name] = replace(
+                    binding, value_origin=make_origin(
+                        "parameter", name, call_id=frame.call_id,
+                        source_pos=frame.source_pos, parents=(arg_origin,)))
         for name, binding in local.items():
             if isinstance(binding, UninitializedBinding):
                 flow_id = context.record_value_flow(
@@ -582,6 +589,14 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
         finally:
             _active_parameter_origins.reset(origin_token)
             _active_call_site.reset(site_token)
+        if isinstance(result.value_result, ProducedValue):
+            return EvalResult(
+                result.value_result,
+                tuple(dict.fromkeys((*related_ids, *result.related_event_ids))),
+                value_origin=make_origin(
+                    "call", expr.callee,
+                    call_id=_active_runtime.get().current_call_id,
+                    source_pos=expr.source_pos, parents=(result.value_origin,)))
         return trace_missing(
             EvalResult(result.value_result,
                        tuple(dict.fromkeys((*related_ids, *result.related_event_ids))),
