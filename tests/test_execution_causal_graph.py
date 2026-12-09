@@ -119,9 +119,9 @@ class CausalDiagnosticTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             result.explain_incomplete(2)
 
-    def test_fatal_uninitialized_read_has_runtime_cause_trace(self):
-        from ginger.errors import EvalError
-
+    def test_uninitialized_read_propagates_causal_missing_value(self):
+        # Since PR #108, a missing binding propagates NoValue instead of
+        # throwing EvalError. The graph must keep the exact cause and route.
         source = """
 sig f() -> Float {
     failure { DivideByZero, FloatOverflow, FloatUnderflow }
@@ -132,14 +132,16 @@ func f() {
 }
 var result: Float = f()
 """
-        with self.assertRaises(EvalError) as caught:
-            run(source)
-        self.assertIn("uninitialized binding 'x'", str(caught.exception))
-        trace = caught.exception.causal_trace
-        self.assertIsNotNone(trace)
+        result = run(source)
+        self.assertIsNone(result.contract_violation)
+        self.assertEqual(len(result.failure_history), 1)
+        self.assertEqual(len(result.incomplete_statements), 2)
+        self.assertEqual(result.failed_value_uses, ())
+        trace = result.explain_incomplete(2)
         self.assertIn("Failure #1: DivideByZero", trace)
         self.assertIn("Call path: <program> -> f", trace)
-        self.assertIn("Value required at: binding 'x'", trace)
+        self.assertIn("binding_read: x", trace)
+        self.assertIn("Missing-value route:", trace)
         self.assertNotIn("IntegerOverflow", trace)
 
     def test_contract_violation_can_explain_exact_failure(self):
@@ -163,7 +165,7 @@ var result: Float = f()
         self.assertIn("Failure #1: IntegerOverflow", stream.getvalue())
         self.assertIn("Call path: unsafe", stream.getvalue())
 
-    def test_cli_prints_uninitialized_read_root_cause(self):
+    def test_cli_missing_value_read_is_nonfatal(self):
         import io
         import tempfile
         from contextlib import redirect_stderr
@@ -178,9 +180,11 @@ var result: Float = f()
             stream = io.StringIO()
             with patch("sys.argv", ["ginger", "run", str(path)]), redirect_stderr(stream):
                 status = main()
-        self.assertEqual(status, 1)
-        self.assertIn("uninitialized binding 'x'", stream.getvalue())
-        self.assertIn("Failure #1: DivideByZero", stream.getvalue())
+        # NoValue is nonfatal; diagnostic traces remain accessible through
+        # ExecutionResult, not as a fabricated fatal CLI read error.
+        self.assertEqual(status, 0)
+        self.assertNotIn("uninitialized binding", stream.getvalue())
+        self.assertIn("Failure #1: DivideByZero", run(source).explain_incomplete(2))
 
     def test_handler_context_diagnostic_does_not_claim_causation(self):
         context = RuntimeContext()
@@ -201,29 +205,36 @@ var result: Float = f()
 
 
 class SourceAwareCausalTraceTests(unittest.TestCase):
-    def test_failed_value_read_links_origin_and_use_site_by_source_position(self):
-        from ginger.errors import EvalError
+    def test_missing_value_read_links_origin_and_transit_by_source_position(self):
         from ginger.eval import _eval_program_with_context
         from ginger.pipeline import compile
-        from ginger.runtime.context import RuntimeContext
 
         source = "var x: Float = div(1.0, 0.0)\nprint<Float>(x)"
         context = RuntimeContext()
-        with self.assertRaises(EvalError) as error:
-            _eval_program_with_context(compile(source), context, {})
-        trace = error.exception.causal_trace
-        self.assertIn("Origin source: line 1, column 16:", trace)
-        self.assertIn("Value source: line 2, column 14:", trace)
-        self.assertIn("Value required at: binding 'x'", trace)
+        environment = _eval_program_with_context(compile(source), context, {})
+        self.assertEqual(context.failed_value_uses, ())
+        reads = [step for step in context.value_flow_steps
+                 if step.kind == "binding_read" and step.label == "x"]
+        self.assertEqual(len(reads), 1)
+        read, = reads
+        self.assertEqual(read.source_pos, source.rindex("x)"))
+        self.assertEqual(read.failure_event_id, 1)
+        self.assertIsNotNone(read.previous_step_id)
 
         graph = context.causal_graph
         self.assertIn(
-            CausalEdge("failure:1", "value_use:1", "prevents_value"),
+            CausalEdge(f"flow:{read.previous_step_id}",
+                       f"flow:{read.step_id}", "propagates_to"),
             graph.edges)
         self.assertIn(
-            CausalEdge("call:1", "value_use:1", "requires_value"),
+            CausalEdge("call:1", f"flow:{read.step_id}", "observes_flow"),
             graph.edges)
-        self.assertEqual(graph.explain_value_use(1), trace)
+        result = ExecutionResult.from_context(environment, context)
+        trace = result.explain_incomplete(2)
+        self.assertIn("Origin source: line 1, column 16:", trace)
+        self.assertIn("binding_read: x", trace)
+        self.assertIn("line 2, column 14:", trace)
+        self.assertIn("Missing-value route:", trace)
         self.assertIn('line 1, column 16:', graph.to_dot())
         self.assertIn('line 2, column 14:', graph.to_dot())
 
@@ -398,14 +409,13 @@ var x: Float = relay(div(1.0, 0.0))
             ["builtin_result", "skipped_builtin", "binding_write"])
         self.assertIn("skipped_builtin: add", result.explain_incomplete(1))
 
-    def test_failed_read_trace_includes_missing_value_route(self):
-        from ginger.errors import EvalError
-        with self.assertRaises(EvalError) as caught:
-            run("var x: Float = div(1.0,0.0)\nprint<Float>(x)")
-        text = caught.exception.causal_trace
+    def test_missing_read_trace_includes_missing_value_route(self):
+        result = run("var x: Float = div(1.0,0.0)\nprint<Float>(x)")
+        text = result.explain_incomplete(2)
         self.assertIn("Missing-value route:", text)
         self.assertIn("builtin_result: div", text)
         self.assertIn("binding_write: x", text)
+        self.assertIn("binding_read: x", text)
 
     def test_expression_resolve_records_only_replacement_value(self):
         result = run("""var x: Float = resolve div(1.0,0.0) {
