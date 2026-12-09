@@ -26,6 +26,7 @@ class FailureEvent:
     call_id: int
     status: FailureStatus = FailureStatus.UNRESOLVED
     caused_by: int | None = None
+    source_pos: int | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "failure_id", FailureId(self.failure_id))
