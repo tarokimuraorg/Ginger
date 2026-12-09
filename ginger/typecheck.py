@@ -97,6 +97,10 @@ def satisfies_effect_requirements(typ, requirements, syms):
     return True
 
 
+class _UnresolvedOpaqueMember(Exception):
+    """Structural membership cannot be disproved for a symbolic opaque type."""
+
+
 def _structural_member_bindings(subject, member, bindings=None):
     """Match a symbolic type subject against one concrete typegroup member.
 
@@ -115,7 +119,15 @@ def _structural_member_bindings(subject, member, bindings=None):
     if subject.symbolic:
         return _structural_member_bindings(subject.name, member, bindings)
     if subject.sigtype_name is not None:
-        return None  # Caller must keep this opaque contract conservative.
+        # Thunk<Saved> is opaque as a value, but its identity is canonical:
+        # compare the contract name and type arguments, not its latent effect.
+        # Returning None without comparing used to erase reachable failures
+        # for Box<U, Thunk<Saved>> and other nested Thunk subjects.
+        if contains_variable(subject):
+            # A symbolic opaque contract cannot prove non-membership.
+            # Leave such a failure condition intact at the caller boundary.
+            raise _UnresolvedOpaqueMember
+        return bindings if type_identity_key(subject) == member else None
     if isinstance(member, str):
         if subject.args or subject.name != member:
             return None
@@ -199,10 +211,16 @@ def reachable_signature_contract(contract, requirements, syms):
             clauses.add(clause)
             continue
         members = syms.typegroups[clause.group_name]
-        candidates = {
-            member: bindings for member in members
-            if (bindings := _structural_member_bindings(clause.type_var, member)) is not None
-        }
+        try:
+            candidates = {
+                member: bindings for member in members
+                if (bindings := _structural_member_bindings(clause.type_var, member)) is not None
+            }
+        except _UnresolvedOpaqueMember:
+            # Unresolved structure is not evidence that the condition is
+            # unreachable. Keep the entire condition rather than dropping it.
+            clauses.add(clause)
+            continue
         if not candidates:
             # A concrete or structural subject cannot inhabit this group.
             continue
