@@ -138,6 +138,50 @@ class CausalGraph:
             node_id = parents.get(node_id)
         return tuple(reversed(path))
 
+    def explain_failure(self, event_id: int, *, value_use: str | None = None) -> str:
+        """Explain an observed failure using only recorded evidence.
+
+        The call path is execution context, not a causal dependency claim.
+        Only explicit caused_by links form the cause chain.
+        """
+        path = self.call_path(event_id)
+        failure = path[-1]
+        lineage = self.cause_chain(event_id)
+        calls = " -> ".join(node.label for node in path[:-1])
+        lines = [
+            f"Failure #{event_id}: {failure.label} [{failure.status}]",
+            f"  Call path: {calls}",
+        ]
+        if len(lineage) > 1:
+            lines.append(
+                "  Explicit cause chain: "
+                + " -> ".join(node.node_id for node in lineage))
+        if value_use is not None:
+            lines.append(f"  Value required at: {value_use}")
+        return "\n".join(lines)
+
+    def explain_incomplete(self, ordinal: int) -> str:
+        """Trace a recorded incomplete statement without guessing its cause."""
+        node_id = f"incomplete:{ordinal}"
+        statements = {node.node_id: node for node in self.nodes
+                      if node.kind == "incomplete_statement"}
+        if node_id not in statements:
+            raise KeyError(ordinal)
+        statement = statements[node_id]
+        direct = [edge.source for edge in self.edges
+                  if edge.target == node_id and edge.kind == "prevents_value"]
+        if direct:
+            if len(direct) != 1:
+                raise ValueError("incomplete statement has multiple direct causes")
+            event_id = int(direct[0].split(":")[1])
+            return self.explain_failure(event_id, value_use=statement.label)
+        related = [edge.source for edge in self.edges
+                   if edge.target == node_id and edge.kind == "related_to"]
+        return (f"Missing value at: {statement.label}\n"
+                "  Direct cause: not recorded\n"
+                "  Related events (not necessarily causal): "
+                + (", ".join(related) if related else "none"))
+
     def to_dot(self) -> str:
         """Export a Graphviz DOT map, without requiring Graphviz at runtime."""
         def quoted(value: str) -> str:
