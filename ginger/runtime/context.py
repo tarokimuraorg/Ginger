@@ -36,6 +36,8 @@ class CallFrame:
     pending_event_ids: tuple[int, ...] = ()
     # Ginger types inferred at the call site; deferred operations use these.
     type_bindings: Mapping[str, TypeRef] = field(default_factory=dict)
+    # Position of the caller's expression, diagnostic metadata only.
+    source_pos: int | None = field(default=None, compare=False)
 
     def __post_init__(self):
         object.__setattr__(self, "declared_failure_contract", frozenset(self.declared_failure_contract))
@@ -147,12 +149,13 @@ class RuntimeContext:
                      if self.get_event(event_id).status is FailureStatus.UNRESOLVED)
 
     def call(self, function_name: str, declared_failure_contract: FailureSet = EMPTY_FAILURES,
-             *, type_bindings: Mapping[str, TypeRef] | None = None):
+             *, type_bindings: Mapping[str, TypeRef] | None = None,
+             source_pos: int | None = None):
         """Activate a retained frame and propagate unresolved references to its parent.
 
         Propagation is skipped for fatal contract violations, but not other exceptions.
         """
-        return _CallScope(self, function_name, declared_failure_contract, type_bindings)
+        return _CallScope(self, function_name, declared_failure_contract, type_bindings, source_pos)
 
     @property
     def incomplete_statements(self) -> tuple[IncompleteStatement, ...]:
@@ -216,12 +219,14 @@ class RuntimeContext:
 
     def create_call(self, function_name: str, *, parent_call_id: int | None = None,
                     declared_failure_contract: FailureSet = EMPTY_FAILURES,
-                    type_bindings: Mapping[str, TypeRef] | None = None) -> CallFrame:
+                    type_bindings: Mapping[str, TypeRef] | None = None,
+                    source_pos: int | None = None) -> CallFrame:
         if parent_call_id is not None:
             self.get_call(parent_call_id)
         frame = CallFrame(self._next_call_id, parent_call_id, function_name,
                           frozenset(declared_failure_contract),
-                          type_bindings={} if type_bindings is None else type_bindings)
+                          type_bindings={} if type_bindings is None else type_bindings,
+                          source_pos=source_pos)
         self._calls[frame.call_id] = frame
         self._next_call_id += 1
         return frame
@@ -294,15 +299,17 @@ class RuntimeContext:
 class _CallScope:
     """Class-based scope: do not mutate frozen RaisedFailure traceback fields."""
 
-    def __init__(self, context, name, contract, type_bindings):
+    def __init__(self, context, name, contract, type_bindings, source_pos):
         self.context, self.name, self.contract = context, name, contract
         self.type_bindings = type_bindings
+        self.source_pos = source_pos
 
     def __enter__(self):
         self.parent = self.context.current_call_id
         self.frame = self.context.create_call(self.name, parent_call_id=self.parent,
                                               declared_failure_contract=self.contract,
-                                              type_bindings=self.type_bindings)
+                                              type_bindings=self.type_bindings,
+                                              source_pos=self.source_pos)
         self.token = self.context._current_call.set(self.frame.call_id)
         return self.frame
 
