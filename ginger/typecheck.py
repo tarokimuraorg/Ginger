@@ -1,4 +1,5 @@
 import re
+from itertools import product
 from dataclasses import dataclass, replace
 from typing import Dict, Optional, Sequence
 from .errors import TypecheckError
@@ -172,34 +173,73 @@ def _requirements_allow_bindings(requirements, bindings, syms):
 
 
 def _conditional_declarations_cover_unconditional(failure_id, declared, requires, syms):
-    """Prove every possible instantiation meets a declared condition.
+    """Prove every admissible instantiation satisfies *some* declaration.
 
-    A finite RequireIn bound makes the candidate space closed. Without one,
-    never erase an unconditional failure just because a group happens to
-    contain the implementations currently in the catalog.
+    Only explicit finite RequireIn bounds establish a closed candidate space.
+    Check the structural declared subject under each concrete assignment,
+    rather than assuming that only a bare U can cover an unconditional effect.
+    Unknown variables and incomplete/large domains never discharge a failure.
     """
     conditions = [clause for clause in declared.conditional
-                  if clause.failure_id == failure_id
-                  and isinstance(clause.type_var, str)]
-    for subject in {clause.type_var for clause in conditions}:
-        group_bounds = [
-            syms.typegroups[req.group_name] for req in requires
-            if isinstance(req, RequireIn) and req.type_var == subject
-        ]
-        if not group_bounds:
+                  if clause.failure_id == failure_id]
+    if not conditions:
+        return False
+
+    def subject_variables(subject):
+        if isinstance(subject, str):
+            return {subject}
+        if not isinstance(subject, TypeRef):
+            return set()
+        if subject.symbolic:
+            return {subject.name}
+        result = set()
+        for argument in (*subject.args, *subject.sigtype_args):
+            result.update(subject_variables(argument))
+        return result
+
+    mentioned = set().union(*(subject_variables(c.type_var) for c in conditions))
+    bounds = {}
+    for req in requires:
+        if (isinstance(req, RequireIn) and isinstance(req.type_var, str)
+                and req.type_var in mentioned):
+            bounds.setdefault(req.type_var, []).append(
+                syms.typegroups[req.group_name])
+    if not bounds:
+        return False
+
+    domains = []
+    for variable in sorted(bounds):
+        domain = set.intersection(*(set(group) for group in bounds[variable]))
+        if not domain:
+            return False  # Do not prove coverage from an empty candidate set.
+        domains.append((variable, tuple(domain)))
+
+    # Avoid a combinatorial explosion in static checking. An unproven
+    # conditional must be retained, never treated as impossible.
+    combinations = 1
+    for _, domain in domains:
+        combinations *= len(domain)
+        if combinations > 1024:
+            return False
+
+    viable = False
+    for values in product(*(domain for _, domain in domains)):
+        binding_keys = dict(zip((name for name, _ in domains), values))
+        if not _requirements_allow_bindings(requires, binding_keys, syms):
             continue
-        candidates = set.intersection(*(set(group) for group in group_bounds))
-        candidates = {
-            key for key in candidates
-            if _requirements_allow_bindings(requires, {subject: key}, syms)
+        viable = True
+        replacements = {
+            name: type_from_identity(key) for name, key in binding_keys.items()
         }
-        if (candidates and all(any(
-                clause.type_var == subject
-                and clause.matches(key, syms.typegroups)
-                for clause in conditions)
-                for key in candidates)):
-            return True
-    return False
+        def clause_matches(clause):
+            subject = (TypeRef(clause.type_var, declared_variable=True)
+                       if isinstance(clause.type_var, str) else clause.type_var)
+            concrete = bind_type(subject, replacements)
+            return (not contains_variable(concrete)
+                    and clause.matches(type_identity_key(concrete), syms.typegroups))
+        if not any(clause_matches(clause) for clause in conditions):
+            return False
+    return viable
 
 
 def reachable_signature_contract(contract, requirements, syms):
