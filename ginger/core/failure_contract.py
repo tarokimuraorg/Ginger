@@ -78,22 +78,59 @@ def uncovered_contract(inferred: FailureContract, declared: FailureContract, typ
         name, args = key
         return TypeRef(name, tuple(type_from_key(part) for part in args))
 
+    def candidate_bindings(subject, member, bindings=None):
+        """Recover correlated type-variable assignments from an exact member.
+
+        For example, Pair<U,V> matching Pair<Int,String> proves U=Int and
+        V=String *together*. A non-match or unresolved opaque SigType is not
+        evidence that the candidate's failure is discharged.
+        """
+        bindings = {} if bindings is None else dict(bindings)
+        if isinstance(subject, str):
+            old = bindings.get(subject)
+            if old is not None and old != member:
+                return None
+            bindings[subject] = member
+            return bindings
+        if not isinstance(subject, TypeRef):
+            return None
+        if subject.symbolic:
+            return candidate_bindings(subject.name, member, bindings)
+        if subject.sigtype_name is not None:
+            if contains_variable(subject):
+                return None
+            return bindings if type_identity_key(subject) == member else None
+        if not subject.args:
+            return bindings if type_identity_key(subject) == member else None
+        if not isinstance(member, tuple) or len(member) != 2:
+            return None
+        name, arguments = member
+        if name != subject.name or len(arguments) != len(subject.args):
+            return None
+        for pattern, concrete in zip(subject.args, arguments):
+            bindings = candidate_bindings(pattern, concrete, bindings)
+            if bindings is None:
+                return None
+        return bindings
+
     def matches_declaration(other, inferred_clause, concrete_key):
         if other.type_var == inferred_clause.type_var:
             return other.matches(concrete_key, typegroups)
-        # A structural declaration such as "IOErr when Box<U> in Boxes"
-        # can cover a precise CandidateFailure(IOErr, U, Int) when
-        # Box<Int> belongs to Boxes. Only a fully determined subject may
-        # discharge the inferred candidate.
-        if (isinstance(inferred_clause, CandidateFailure)
-                and isinstance(inferred_clause.type_var, str)
-                and isinstance(other.type_var, TypeRef)):
-            subject = bind_type(other.type_var, {
-                inferred_clause.type_var: type_from_key(concrete_key)
-            })
-            if not contains_variable(subject):
-                return other.matches(type_identity_key(subject), typegroups)
-        return False
+        if not isinstance(inferred_clause, CandidateFailure):
+            return False
+        bindings = candidate_bindings(inferred_clause.type_var, concrete_key)
+        if bindings is None:
+            return False
+        # Substitute all variables established by *this concrete candidate*
+        # into each declared condition. This supports Pair<U,V> covered by
+        # "IOErr when U in I" without projecting away U/V correlation.
+        pattern = (TypeRef(other.type_var, declared_variable=True)
+                   if isinstance(other.type_var, str) else other.type_var)
+        subject = bind_type(pattern, {
+            name: type_from_key(key) for name, key in bindings.items()
+        })
+        return (not contains_variable(subject)
+                and other.matches(type_identity_key(subject), typegroups))
 
     def covered(clause):
         if clause.failure_id in declared.unconditional or clause in declared.conditional:
