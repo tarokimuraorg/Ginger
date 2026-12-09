@@ -252,6 +252,13 @@ var b: Float = risky()
         self.assertIn("Value source: line 4, column 1:", result.explain_incomplete(2))
         self.assertIn("Value source: line 5, column 1:", result.explain_incomplete(4))
 
+    def test_source_locations_do_not_change_failure_event_semantic_equality(self):
+        left = run("var x: Float = div(1.0,0.0)")
+        right = run("var x: Float = div( 1.0,0.0)")
+        self.assertNotEqual(
+            left.failure_history[0].source_pos, right.failure_history[0].source_pos)
+        self.assertEqual(left.failure_history, right.failure_history)
+
     def test_programmatically_constructed_ast_has_no_fake_source_position(self):
         from ginger.ast import Program, VarDecl, TypeRef, CallExpr, PosArg, FloatLit
         from ginger.eval import eval_program
