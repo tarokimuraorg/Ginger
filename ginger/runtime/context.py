@@ -173,6 +173,13 @@ class RuntimeContext:
         return tuple(self._events.values())
 
     @property
+    def causal_graph(self):
+        """Read-only snapshot of recorded runtime relationships."""
+        from .causal_graph import CausalGraph
+        return CausalGraph.from_history(
+            self.call_frames, self.failure_history, self.incomplete_statements)
+
+    @property
     def call_frames(self) -> Mapping[int, CallFrame]:
         return MappingProxyType(self._calls)
 
