@@ -114,6 +114,18 @@ _active_runtime: ContextVar[RuntimeContext] = ContextVar("ginger_runtime")
 _active_call_site: ContextVar[int | None] = ContextVar("ginger_call_site", default=None)
 
 
+def trace_missing(result: EvalResult, kind: str, label: str,
+                  *, source_pos: int | None = None) -> EvalResult:
+    """Observe NoValue transit without modifying Ginger evaluation semantics."""
+    if not isinstance(result.value_result, NoValue) or result.cause_event_id is None:
+        return result
+    context = _active_runtime.get()
+    step_id = context.record_value_flow(
+        context.current_call_id, result.cause_event_id, kind, label,
+        previous_step_id=result.flow_id, source_pos=source_pos)
+    return replace(result, flow_id=step_id)
+
+
 def prepare_typed_value(value, source_type, target_type, *, boundary, implementation):
     """Validate before conversion and publication; types come from checked source."""
     context = _active_runtime.get()
@@ -192,6 +204,7 @@ def eval_resolve_statement(stmt: ResolveStmt, env, syms):
                         if h.failure_name == event.failure_id.value), None)
         if handler is None:
             continue
+        write_binding = env[stmt.target]
         local = env.copy()
 
         def recover():
@@ -206,6 +219,11 @@ def eval_resolve_statement(stmt: ResolveStmt, env, syms):
                 env[stmt.target] = local[stmt.target]
         if context.binding_write(stmt.target).successful_writes > write.successful_writes:
             context.resolve(event_id)
+            before = write_binding if isinstance(write_binding, UninitializedBinding) else None
+            context.record_value_recovery(
+                context.current_call_id, event_id, "binding", stmt.target,
+                previous_step_id=before.flow_id if before is not None else None,
+                source_pos=getattr(stmt, "source_pos", None))
         return
 
 
@@ -219,7 +237,7 @@ def record_incomplete(stmt, index, result):
         context.record_incomplete(call_id, _statement_scope.get(), index,
                                   type(stmt).__name__, result.related_event_ids,
                                   cause_event_id=result.cause_event_id,
-                                  source_pos=source_pos)
+                                  source_pos=source_pos, flow_id=result.flow_id)
 
 
 def eval_binding_statement(stmt, env, syms, outer=None):
@@ -236,9 +254,12 @@ def eval_binding_statement(stmt, env, syms, outer=None):
         mutable = cell.mutable
     result = eval_expr(stmt.expr, env, syms, outer)
     if isinstance(result.value_result, NoValue):
+        result = trace_missing(result, "binding_write", stmt.name,
+                               source_pos=getattr(stmt, "source_pos", None))
         _active_runtime.get().record_binding_write(stmt.name, (result.cause_event_id,))
         env[stmt.name] = UninitializedBinding(
-            mutable, typ, result.related_event_ids, result.cause_event_id)
+            mutable, typ, result.related_event_ids, result.cause_event_id,
+            flow_id=result.flow_id)
         return result
     value = prepare_typed_value(
         result.value_result.value, expression_type(stmt.expr, env, syms, outer), typ,
@@ -298,10 +319,13 @@ def eval_expr(expr: Expr, env: Dict[str, Binding], syms, outer: Optional[Dict[st
                     and binding.parameter_call_id is not None
                     and binding.parameter_call_id == context.current_call_id
                     and context.get_event(binding.cause_event_id).status is FailureStatus.UNRESOLVED):
-                return EvalResult(NoValue(), binding.related_event_ids, binding.cause_event_id)
+                return trace_missing(
+                    EvalResult(NoValue(), binding.related_event_ids,
+                               binding.cause_event_id, binding.flow_id),
+                    "parameter_read", expr.name, source_pos=expr.source_pos)
             use_id = context.record_failed_value_use(
                 context.current_call_id, expr.name, binding.cause_event_id,
-                source_pos=expr.source_pos)
+                source_pos=expr.source_pos, flow_id=binding.flow_id)
             raise EvalError(
                 f"cannot read uninitialized binding '{expr.name}' "
                 f"(cause event IDs: {binding.related_event_ids})",
