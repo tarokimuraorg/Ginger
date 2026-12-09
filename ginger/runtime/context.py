@@ -16,6 +16,7 @@ from ginger.ast import TypeRef
 from ginger.core.failure_spec import EMPTY_FAILURES, FailureId, FailureSet
 from .failures import FailureEvent, FailureStatus, FailureContractViolation
 from .value_contract import ValueContractViolation
+from .value_origin import ValueOrigin
 
 
 @dataclass(frozen=True)
@@ -107,6 +108,7 @@ class FailureInput:
     label: str
     use_pos: int | None = field(default=None, compare=False)
     last_write_pos: int | None = field(default=None, compare=False)
+    value_origin: ValueOrigin | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -131,6 +133,7 @@ class RuntimeContext:
         self._thunk_handles: dict[ThunkHandle, _HandleEntry] = {}
         self._next_event_id = 1
         self._next_call_id = 1
+        self._next_successful_write_id = 1
         self._events: dict[int, FailureEvent] = {}
         self._calls: dict[int, CallFrame] = {}
         self._incomplete_statements: list[IncompleteStatement] = []
@@ -166,13 +169,18 @@ class RuntimeContext:
         writes = self._handler_writes.get(self.current_call_id, self._binding_writes)
         return writes.get((self.current_call_id, name), BindingWrite())
 
-    def record_binding_write(self, name: str, cause_event_ids: tuple[int, ...] = ()) -> None:
+    def record_binding_write(self, name: str, cause_event_ids: tuple[int, ...] = ()) -> int | None:
         previous = self.binding_write(name)
         for event_id in cause_event_ids:
             self.get_event(event_id)
         writes = self._handler_writes.get(self.current_call_id, self._binding_writes)
         writes[self.current_call_id, name] = BindingWrite(
             tuple(cause_event_ids), previous.successful_writes + (not cause_event_ids))
+        if cause_event_ids:
+            return None
+        write_id = self._next_successful_write_id
+        self._next_successful_write_id += 1
+        return write_id
 
     def _issue_thunk_handle(self, thunk: "ThunkValue", public_type: TypeRef) -> ThunkHandle:
         """Register an already validated internal value at its concrete boundary type."""
@@ -288,7 +296,8 @@ class RuntimeContext:
     def record_failure_input(self, call_id: int, failure_event_id: int,
                              argument_index: int, kind: str, label: str, *,
                              use_pos: int | None = None,
-                             last_write_pos: int | None = None) -> int:
+                             last_write_pos: int | None = None,
+                             value_origin: ValueOrigin | None = None) -> int:
         """Capture only a *failed* builtin's evaluated input source metadata."""
         self.get_call(call_id)
         event = self.get_event(failure_event_id)
@@ -299,7 +308,7 @@ class RuntimeContext:
         input_id = len(self._failure_inputs) + 1
         self._failure_inputs.append(FailureInput(
             input_id, failure_event_id, call_id, argument_index, kind,
-            label, use_pos, last_write_pos))
+            label, use_pos, last_write_pos, value_origin))
         return input_id
 
     @property
