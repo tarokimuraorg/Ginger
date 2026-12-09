@@ -170,6 +170,42 @@ The new optional `flow_id` on evaluator results and uninitialized bindings is
 **diagnostic metadata only**; the Ginger value and the existing `resolve`,
 contract-checking, and evaluation rules remain unchanged.
 
+## Inputs observed at the failing builtin (phase 5)
+
+When a builtin **actually emits a recorded failure event**, the evaluator
+captures a small, immutable input-site snapshot for each successfully evaluated
+argument. These are accessible via `result.failure_inputs` and appear in
+`result.explain_failure(event_id)`.
+
+For example:
+
+```ginger
+var a: Float = add<Float>(5.0, 10.0)
+var b: Float = div(a, 0.0)
+```
+
+The `DivideByZero` diagnosis can identify `a` as an observed input, the
+source location at which it was read, and the **most recent successful binding
+write** that supplied its value. This is a location in the program, not a
+globally unique write-execution ID; repeated calls may refer to the same
+source line in different executions.
+
+The graph uses `observed_input` nodes linked to the failure by
+`used_as_input`. Where a successful binding write location is known, a
+`binding_write_site` node is linked to that input by `last_write_site`.
+
+**These are data-use relationships, not proven root causes.** An argument
+being observed by a failing division does not mean that argument was incorrect.
+The graph deliberately does not promote `used_as_input` to `causes`.
+
+This is a *bounded-by-failures* diagnostic: no input-history nodes are added
+for fully successful builtins. Normal operand values (including strings or
+other user data) are **never copied into the input snapshots**. A direct
+identifier's most recent successful write location is retained as lightweight,
+non-semantic `Cell` metadata; this is *not* yet a full provenance chain of
+successful expressions, function arguments, or side effects. Missing source
+metadata remains missing rather than being guessed.
+
 ## Scope limits
 
 Source positions do not yet constitute a complete data-flow graph: ordinary
