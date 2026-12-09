@@ -11,7 +11,7 @@ from functools import cached_property
 from typing import Iterable, Mapping
 
 from .context import (CallFrame, IncompleteStatement, FailedValueUse,
-                      ValueFlowStep, ValueRecovery)
+                      ValueFlowStep, ValueRecovery, FailureInput)
 from .failures import FailureEvent
 
 
@@ -87,12 +87,14 @@ class CausalGraph:
         failed_value_uses: Iterable[FailedValueUse] = (),
         value_flow_steps: Iterable[ValueFlowStep] = (),
         value_recoveries: Iterable[ValueRecovery] = (),
+        failure_inputs: Iterable[FailureInput] = (),
     ) -> "CausalGraph":
         calls = sorted(call_frames.values(), key=lambda frame: frame.call_id)
         events = sorted(failures, key=lambda event: event.event_id)
         statements = tuple(incomplete)
         flows = tuple(value_flow_steps)
         recoveries = tuple(value_recoveries)
+        inputs = tuple(failure_inputs)
         nodes: list[CausalNode] = []
         edges: list[CausalEdge] = []
 
@@ -168,6 +170,36 @@ class CausalGraph:
                     raise ValueError("recovery references a different missing-value flow")
                 edges.append(CausalEdge(
                     f"flow:{recovery.previous_step_id}", node_id, "replaced_by"))
+
+        seen_inputs = set()
+        seen_indices = set()
+        events_by_id = {event.event_id: event for event in events}
+        for operand in sorted(inputs, key=lambda item: item.input_id):
+            if operand.input_id in seen_inputs or operand.input_id < 1:
+                raise ValueError("duplicate or invalid failure input ID")
+            seen_inputs.add(operand.input_id)
+            if (operand.failure_event_id not in event_ids
+                    or operand.call_id not in call_ids
+                    or events_by_id[operand.failure_event_id].call_id != operand.call_id):
+                raise ValueError("failure input refers to another event or call")
+            pair = (operand.failure_event_id, operand.argument_index)
+            if operand.argument_index < 1 or pair in seen_indices:
+                raise ValueError("duplicate or invalid failure argument index")
+            seen_indices.add(pair)
+            node_id = f"input:{operand.input_id}"
+            nodes.append(CausalNode(
+                node_id, "observed_input",
+                f"arg {operand.argument_index}: {operand.kind} {operand.label}",
+                source_pos=operand.use_pos))
+            edges.append(CausalEdge(
+                node_id, f"failure:{operand.failure_event_id}", "used_as_input"))
+            if operand.last_write_pos is not None:
+                site_id = f"write_site:{operand.input_id}"
+                nodes.append(CausalNode(
+                    site_id, "binding_write_site",
+                    f"latest write location of {operand.label}",
+                    source_pos=operand.last_write_pos))
+                edges.append(CausalEdge(site_id, node_id, "last_write_site"))
 
         for ordinal, statement in enumerate(statements, start=1):
             if statement.call_id not in call_ids:
@@ -341,6 +373,24 @@ class CausalGraph:
         origin_location = self.source_location(failure.source_pos)
         if origin_location:
             lines.append(f"  Origin source: {origin_location}")
+        inputs = sorted(
+            (edge.source for edge in self.edges
+             if edge.target == f"failure:{event_id}" and edge.kind == "used_as_input"),
+            key=lambda node_id: int(node_id.split(":")[1]))
+        if inputs:
+            index = {node.node_id: node for node in self.nodes}
+            lines.append("  Observed inputs (not proven causes):")
+            for input_id in inputs:
+                node = index[input_id]
+                use_location = self.source_location(node.source_pos)
+                lines.append("    " + node.label +
+                             (f" at {use_location}" if use_location else ""))
+                write_sites = [edge.source for edge in self.edges
+                               if edge.target == input_id and edge.kind == "last_write_site"]
+                for site in write_sites:
+                    last_write_location = self.source_location(index[site].source_pos)
+                    if last_write_location is not None:
+                        lines.append(f"      Latest successful write: {last_write_location}")
         if len(handling) > 1:
             lines.append(
                 "  Handling context (not a causal claim): "
