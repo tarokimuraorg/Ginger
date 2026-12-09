@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 @dataclass(frozen=True)
 class Program:
     items: List["TopLevel"]
+    source_text: str | None = field(default=None, compare=False, repr=False)
 
 
 TopLevel = Union[
@@ -52,10 +53,12 @@ class BlockStmt:
 @dataclass(frozen=True)
 class ReturnStmt:
     expr: "Expr"
+    source_pos: int | None = field(default=None, compare=False)
 
 @dataclass(frozen=True)
 class HandlerReturnStmt:
     expr: "Expr"
+    source_pos: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -243,11 +246,13 @@ class VarDecl:
     typ: TypeRef
     name: str
     expr: "Expr"
+    source_pos: int | None = field(default=None, compare=False)
 
 @dataclass(frozen=True)
 class AssignStmt:
     name: str
     expr: "Expr"
+    source_pos: int | None = field(default=None, compare=False)
 
 
 # ---- expressions ----
@@ -267,6 +272,7 @@ Expr = Union[
 @dataclass(frozen=True)
 class IdentExpr:
     name: str
+    source_pos: int | None = field(default=None, compare=False)
 
 @dataclass(frozen=True)
 class StringLit:
@@ -288,6 +294,7 @@ class FloatLit:
 @dataclass(frozen=True)
 class UnaryMinusExpr:
     operand: Expr
+    source_pos: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -295,6 +302,7 @@ class BinaryExpr:
     op: str     # { + | - | * | / }
     left: Expr
     right: Expr
+    source_pos: int | None = field(default=None, compare=False)
 
 @dataclass(frozen=True)
 class PosArg:
@@ -314,3 +322,4 @@ class CallExpr:
     arg_style: str  # "pos" or "named"
     type_args: tuple[TypeRef, ...] | None = None
     from_operator: bool = False
+    source_pos: int | None = field(default=None, compare=False)
