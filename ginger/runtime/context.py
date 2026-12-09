@@ -92,6 +92,24 @@ class ValueRecovery:
 
 
 @dataclass(frozen=True)
+class FailureInput:
+    """Input evaluated for a builtin that actually emitted a failure event.
+
+    This is a use-site snapshot, not evidence that the input caused a bug.
+    Source positions identify code sites, not persistent write event IDs.
+    Input values are intentionally not retained.
+    """
+    input_id: int
+    failure_event_id: int
+    call_id: int
+    argument_index: int
+    kind: str
+    label: str
+    use_pos: int | None = field(default=None, compare=False)
+    last_write_pos: int | None = field(default=None, compare=False)
+
+
+@dataclass(frozen=True)
 class BindingWrite:
     """Latest completed write and cumulative successful publications."""
     cause_event_ids: tuple[int, ...] = ()
@@ -119,6 +137,7 @@ class RuntimeContext:
         self._failed_value_uses: list[FailedValueUse] = []
         self._value_flow_steps: list[ValueFlowStep] = []
         self._value_recoveries: list[ValueRecovery] = []
+        self._failure_inputs: list[FailureInput] = []
         self._binding_writes: dict[tuple[int, str], BindingWrite] = {}
         self._handler_writes = {}
         self._current_call: ContextVar[int | None] = ContextVar("ginger_current_call", default=None)
@@ -263,6 +282,27 @@ class RuntimeContext:
         return recovery_id
 
     @property
+    def failure_inputs(self) -> tuple[FailureInput, ...]:
+        return tuple(self._failure_inputs)
+
+    def record_failure_input(self, call_id: int, failure_event_id: int,
+                             argument_index: int, kind: str, label: str, *,
+                             use_pos: int | None = None,
+                             last_write_pos: int | None = None) -> int:
+        """Capture only a *failed* builtin's evaluated input source metadata."""
+        self.get_call(call_id)
+        event = self.get_event(failure_event_id)
+        if event.call_id != call_id:
+            raise ValueError("failure input belongs to a different call")
+        if argument_index < 1:
+            raise ValueError("failure input argument index must be positive")
+        input_id = len(self._failure_inputs) + 1
+        self._failure_inputs.append(FailureInput(
+            input_id, failure_event_id, call_id, argument_index, kind,
+            label, use_pos, last_write_pos))
+        return input_id
+
+    @property
     def next_event_id(self) -> int:
         return self._next_event_id
 
@@ -281,7 +321,8 @@ class RuntimeContext:
         return CausalGraph.from_history(
             self.call_frames, self.failure_history, self.incomplete_statements,
             source_text=self.source_text, failed_value_uses=self.failed_value_uses,
-            value_flow_steps=self.value_flow_steps, value_recoveries=self.value_recoveries)
+            value_flow_steps=self.value_flow_steps, value_recoveries=self.value_recoveries,
+            failure_inputs=self.failure_inputs)
 
     @property
     def call_frames(self) -> Mapping[int, CallFrame]:
