@@ -454,11 +454,26 @@ class ComparisonApiTests(unittest.TestCase):
             checked(prefix + function.replace(
                 "IOErr when U in OnlyInt", "IOErr when U in OnlyFloat"))
 
-        # The equivalent condition may be declared on the structural subject
-        # itself, not only on the type variable extracted from that subject.
-        structured = function.replace("IOErr when U in OnlyInt",
-                                      "IOErr when Box<U> in Boxes")
-        checked(prefix + structured + "let x: Int = outer<Int>()")
+        # The public failure-clause grammar only permits a variable subject.
+        # Internal catalogs can express a structural TypeRef; validate that
+        # contract path directly rather than inventing unsupported syntax.
+        from ginger.core.failure_contract import (
+            CandidateFailure, ConditionalFailure, FailureContract, uncovered_contract)
+        subject = TypeRef("Box", (TypeRef("U", declared_variable=True),))
+        inferred = FailureContract(conditional=frozenset({
+            CandidateFailure(FailureId.IOErr, "U", "Int")}))
+        declaration = FailureContract(conditional=frozenset({
+            ConditionalFailure(FailureId.IOErr, subject, "Boxes")}))
+        self.assertEqual(
+            uncovered_contract(inferred, declaration,
+                               {"Boxes": {("Box", ("Int",))}}),
+            FailureContract())
+        self.assertEqual(
+            uncovered_contract(
+                FailureContract(conditional=frozenset({
+                    CandidateFailure(FailureId.IOErr, "U", "Float")})),
+                declaration, {"Boxes": {("Box", ("Int",))}}).potential_failures(),
+            {FailureId.IOErr})
 
         # Without a failure declaration, the Int candidate remains reachable.
         with self.assertRaisesRegex(TypecheckError, "IOErr"):
