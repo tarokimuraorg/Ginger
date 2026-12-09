@@ -193,5 +193,84 @@ var result: Float = f()
 
 
 
+class SourceAwareCausalTraceTests(unittest.TestCase):
+    def test_failed_value_read_links_origin_and_use_site_by_source_position(self):
+        from ginger.errors import EvalError
+        from ginger.eval import _eval_program_with_context
+        from ginger.pipeline import compile
+        from ginger.runtime.context import RuntimeContext
+
+        source = "var x: Float = div(1.0, 0.0)\nprint<Float>(x)"
+        context = RuntimeContext()
+        with self.assertRaises(EvalError) as error:
+            _eval_program_with_context(compile(source), context, {})
+        trace = error.exception.causal_trace
+        self.assertIn("Origin source: line 1, column 16:", trace)
+        self.assertIn("Value source: line 2, column 14:", trace)
+        self.assertIn("Value required at: binding 'x'", trace)
+
+        graph = context.causal_graph
+        self.assertIn(
+            CausalEdge("failure:1", "value_use:1", "prevents_value"),
+            graph.edges)
+        self.assertIn(
+            CausalEdge("call:1", "value_use:1", "requires_value"),
+            graph.edges)
+        self.assertEqual(graph.explain_value_use(1), trace)
+        self.assertIn('line 1, column 16:', graph.to_dot())
+        self.assertIn('line 2, column 14:', graph.to_dot())
+
+    def test_operator_lowering_keeps_exact_source_operator_position(self):
+        source = "var x: Float = 1.0 / 0.0"
+        result = run(source)
+        self.assertEqual(len(result.failure_history), 1)
+        self.assertEqual(result.failure_history[0].source_pos, source.index("/"))
+        trace = result.explain_incomplete(1)
+        self.assertIn("Origin source: line 1, column 20:", trace)
+        self.assertIn("Value source: line 1, column 1:", trace)
+
+    def test_nested_calls_and_repeated_executions_retain_distinct_locations(self):
+        source = """
+sig risky() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }
+func risky() { return div(1.0,0.0) }
+var a: Float = risky()
+var b: Float = risky()
+"""
+        result = run(source)
+        self.assertEqual(len(result.failure_history), 2)
+        graph = result.causal_graph
+        self.assertEqual(
+            [node.label for node in graph.call_path(1)][:-1],
+            ["<program>", "risky"])
+        self.assertEqual(
+            [node.label for node in graph.call_path(2)][:-1],
+            ["<program>", "risky"])
+        self.assertNotEqual(
+            graph.call_path(1)[-2].node_id, graph.call_path(2)[-2].node_id)
+        self.assertIn("Origin source: line 3, column 23:", result.explain_failure(1))
+        self.assertIn("Origin source: line 3, column 23:", result.explain_failure(2))
+        self.assertIn("Value source: line 4, column 1:", result.explain_incomplete(1))
+        self.assertIn("Value source: line 5, column 1:", result.explain_incomplete(3))
+
+    def test_programmatically_constructed_ast_has_no_fake_source_position(self):
+        from ginger.ast import Program, VarDecl, TypeRef, CallExpr, PosArg, FloatLit
+        from ginger.eval import eval_program
+
+        expression = CallExpr("div", [PosArg(FloatLit(1.0)), PosArg(FloatLit(0.0))], "pos")
+        result = eval_program(Program([VarDecl(True, TypeRef("Float"), "x", expression)]))
+        self.assertEqual(len(result.failure_history), 1)
+        self.assertNotIn("Origin source:", result.explain_failure(1))
+
+    def test_explicit_resolve_does_not_erase_source_and_causation(self):
+        source = """var x: Float = resolve div(1.0,0.0) {
+    DivideByZero { return 5.0 }
+}"""
+        result = run(source)
+        self.assertEqual(result.failure_history[0].status, FailureStatus.RESOLVED)
+        self.assertIn("Origin source: line 1, column 24:", result.explain_failure(1))
+        self.assertEqual(result.failed_value_uses, ())
+
+
+
 if __name__ == "__main__":
     unittest.main()
