@@ -104,5 +104,94 @@ class ExecutionCausalGraphTests(unittest.TestCase):
             ["call", "failure"])
 
 
+class CausalDiagnosticTests(unittest.TestCase):
+    def test_incomplete_statement_diagnostic_names_direct_cause(self):
+        result = run("var x: Float = div(1.0, 0.0)")
+        text = result.explain_incomplete(1)
+        self.assertIn("Failure #1: DivideByZero", text)
+        self.assertIn("Call path: <program>", text)
+        self.assertIn("Value required at: <program>[0] VarDecl", text)
+        self.assertIn("core.float.div", text)
+        with self.assertRaises(KeyError):
+            result.explain_incomplete(2)
+
+    def test_fatal_uninitialized_read_has_runtime_cause_trace(self):
+        from ginger.errors import EvalError
+
+        source = """
+sig f() -> Float {
+    failure { DivideByZero, FloatOverflow, FloatUnderflow }
+}
+func f() {
+    var x: Float = div(1.0, 0.0)
+    return x
+}
+var result: Float = f()
+"""
+        with self.assertRaises(EvalError) as caught:
+            run(source)
+        self.assertIn("uninitialized binding 'x'", str(caught.exception))
+        trace = caught.exception.causal_trace
+        self.assertIsNotNone(trace)
+        self.assertIn("Failure #1: DivideByZero", trace)
+        self.assertIn("Call path: <program> -> f", trace)
+        self.assertIn("Value required at: binding 'x'", trace)
+        self.assertNotIn("IntegerOverflow", trace)
+
+    def test_contract_violation_can_explain_exact_failure(self):
+        import io
+        from contextlib import redirect_stderr
+        from ginger.cli import report_result
+        from ginger.runtime.failures import FailureContractViolation
+
+        context = RuntimeContext()
+        frame = context.create_call("unsafe")
+        context.register_failure(
+            FailureId.IntegerOverflow, origin="core.int.add", call_id=frame.call_id)
+        with self.assertRaises(FailureContractViolation):
+            context.validate_function_exit(frame.call_id)
+        result = ExecutionResult.from_context({}, context)
+        stream = io.StringIO()
+        with redirect_stderr(stream):
+            exit_code = report_result(result)
+        self.assertEqual(exit_code, 1)
+        self.assertIn("Failure contract violation", stream.getvalue())
+        self.assertIn("Failure #1: IntegerOverflow", stream.getvalue())
+        self.assertIn("Call path: unsafe", stream.getvalue())
+
+    def test_cli_prints_uninitialized_read_root_cause(self):
+        import io
+        import tempfile
+        from contextlib import redirect_stderr
+        from pathlib import Path
+        from unittest.mock import patch
+        from ginger.cli import main
+
+        source = "var x: Float = div(1.0,0.0)\nprint<Float>(x)"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cause.ginger"
+            path.write_text(source, encoding="utf-8")
+            stream = io.StringIO()
+            with patch("sys.argv", ["ginger", "run", str(path)]), redirect_stderr(stream):
+                status = main()
+        self.assertEqual(status, 1)
+        self.assertIn("uninitialized binding 'x'", stream.getvalue())
+        self.assertIn("Failure #1: DivideByZero", stream.getvalue())
+
+    def test_cause_chain_diagnostic_only_uses_explicit_links(self):
+        context = RuntimeContext()
+        frame = context.create_call("calculate")
+        root = context.register_failure(
+            FailureId.DivideByZero, origin="core.float.div", call_id=frame.call_id)
+        context.register_failure(
+            FailureId.IntegerOverflow, origin="unrelated", call_id=frame.call_id)
+        child = context.run_handler(root.event_id, lambda: context.register_failure(
+            FailureId.IOErr, origin="io", call_id=frame.call_id))
+        text = ExecutionResult.from_context({}, context).explain_failure(child.event_id)
+        self.assertIn("Explicit cause chain: failure:1 -> failure:3", text)
+        self.assertNotIn("failure:2", text)
+
+
+
 if __name__ == "__main__":
     unittest.main()
