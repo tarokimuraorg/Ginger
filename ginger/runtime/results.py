@@ -87,8 +87,8 @@ class ExecutionResult:
     value_contract_violation: ValueContractViolationSnapshot | None = None
     failed_value_uses: tuple[FailedValueUse, ...] = ()
     source_text: str | None = field(default=None, repr=False, compare=False)
-    value_flow_steps: tuple[ValueFlowStep, ...] = ()
-    value_recoveries: tuple[ValueRecovery, ...] = ()
+    value_flow_steps: tuple[ValueFlowStep, ...] = field(default=(), compare=False)
+    value_recoveries: tuple[ValueRecovery, ...] = field(default=(), compare=False)
 
     def __post_init__(self):
         object.__setattr__(self, "environment", MappingProxyType(dict(self.environment)))
