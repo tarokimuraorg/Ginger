@@ -36,11 +36,15 @@ class EvalResult:
     value_result: Value | NoValue
     related_event_ids: tuple[int, ...] = ()
     cause_event_id: int | None = None
+    # Diagnostic provenance only: not a Ginger value or semantic result.
+    flow_id: int | None = field(default=None, compare=False)
 
     def __post_init__(self):
         if not isinstance(self.value_result, (Value, NoValue)):
             raise TypeError("value_result must be Value or NoValue")
         object.__setattr__(self, "related_event_ids", tuple(self.related_event_ids))
+        if self.flow_id is not None and not isinstance(self.value_result, NoValue):
+            raise ValueError("successful results cannot carry a missing-value flow")
         if self.cause_event_id is not None:
             if not isinstance(self.value_result, NoValue):
                 raise ValueError("a successful result cannot have a failure cause")
