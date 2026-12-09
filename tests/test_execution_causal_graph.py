@@ -337,7 +337,7 @@ var x: Float = outer()"""
 
     def test_long_source_line_is_bounded_and_points_near_failure(self):
         context = RuntimeContext()
-        context.source_text = "let x: String = \\"" + "Z" * 3000 + "\\"; div(1.0,0.0)"
+        context.source_text = 'let x: String = "' + 'Z' * 3000 + '"; div(1.0,0.0)'
         frame = context.create_call("<program>")
         context.register_failure(
             FailureId.DivideByZero, origin="core.float.div",
