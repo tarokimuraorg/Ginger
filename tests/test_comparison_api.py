@@ -480,6 +480,62 @@ class ComparisonApiTests(unittest.TestCase):
             checked(prefix + function.replace(
                 "failure { IOErr when U in OnlyInt }", ""))
 
+    def test_nested_thunk_subject_preserves_reachable_failure(self):
+        """Codex P2: matching a nested opaque Thunk must not erase IOErr."""
+        source = (
+            "type Box<A,B>\n"
+            "sigtype Saved() -> Int { failure { Never } }\n"
+            "typegroup Boxes { Box<Int, Thunk<Saved>> } "
+            "typegroup OnlyInt { Int } typegroup OnlyFloat { Float } "
+            "sig inner<T>() -> Int { failure { IOErr when T in Boxes } } "
+            "func inner() { return 1 } "
+            "sig outer<U>() -> Int { require U in OnlyInt } "
+            "func outer() { return inner<Box<U, Thunk<Saved>>>() } "
+            "let x: Int = outer<Int>()"
+        )
+        # This was silently accepted before, then could violate outer's
+        # failure contract at runtime when the inner IOErr was triggered.
+        with self.assertRaisesRegex(TypecheckError, "IOErr"):
+            checked(source)
+
+        # Declaring the reachable failure is sufficient.
+        declared = source.replace(
+            "require U in OnlyInt }",
+            "require U in OnlyInt failure { IOErr } }")
+        checked(declared)
+
+        # A genuinely disjoint U bound is still proven unreachable.
+        disjoint = source.replace("require U in OnlyInt", "require U in OnlyFloat")
+        checked(disjoint.replace("outer<Int>()", "outer<Float>()"))
+
+        # Opaque identity is nominal: different SigType names cannot match.
+        distinct = source.replace(
+            "typegroup Boxes { Box<Int, Thunk<Saved>> }",
+            "sigtype Other() -> Int { failure { Never } }\n"
+            "typegroup Boxes { Box<Int, Thunk<Other>> }")
+        checked(distinct)
+
+    def test_opaque_identity_survives_multiple_structural_levels(self):
+        """A nested Thunk at any depth must retain a reachable condition."""
+        source = (
+            "type Box<A,B>\n"
+            "type Wrapper<T>\n"
+            "sigtype Saved() -> Int { failure { Never } }\n"
+            "typegroup Boxes { Wrapper<Box<Int, Thunk<Saved>>> } "
+            "typegroup OnlyInt { Int } typegroup OnlyFloat { Float } "
+            "sig inner<T>() -> Int { failure { IOErr when T in Boxes } } "
+            "func inner() { return 1 } "
+            "sig outer<U>() -> Int { require U in OnlyInt } "
+            "func outer() { return inner<Wrapper<Box<U, Thunk<Saved>>>>() } "
+            "let x: Int = outer<Int>()"
+        )
+        with self.assertRaisesRegex(TypecheckError, "IOErr"):
+            checked(source)
+        checked(source.replace("require U in OnlyInt }",
+                               "require U in OnlyInt failure { IOErr } }"))
+        disjoint = source.replace("require U in OnlyInt", "require U in OnlyFloat")
+        checked(disjoint.replace("outer<Int>()", "outer<Float>()"))
+
     def test_nested_structural_failure_uses_inner_type_constraints(self):
         """Nested Box<Box<U>> has no IOErr when U is proven Float."""
         source = (
