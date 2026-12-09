@@ -480,6 +480,47 @@ class ComparisonApiTests(unittest.TestCase):
             checked(prefix + function.replace(
                 "failure { IOErr when U in OnlyInt }", ""))
 
+    def test_nested_structural_failure_uses_inner_type_constraints(self):
+        """Nested Box<Box<U>> has no IOErr when U is proven Float."""
+        source = (
+            "type Box<T>\n"
+            "typegroup NestedBoxes { Box<Box<Int>> } "
+            "typegroup OnlyFloat { Float } typegroup OnlyInt { Int } "
+            "sig inner<T>() -> Int { failure { IOErr when T in NestedBoxes } } "
+            "func inner() { return 1 } "
+            "sig outer<U>() -> Int { require U in OnlyFloat } "
+            "func outer() { return inner<Box<Box<U>>>() } "
+            "let x: Int = outer<Float>()")
+        checked(source)
+        reachable = (source.replace("require U in OnlyFloat", "require U in OnlyInt")
+                    .replace("outer<Float>()", "outer<Int>()"))
+        with self.assertRaisesRegex(TypecheckError, "IOErr"):
+            checked(reachable)
+        checked(reachable.replace(
+            "require U in OnlyInt }", "require U in OnlyInt failure { IOErr } }"))
+
+    def test_multivariable_structural_failure_requires_joint_reachability(self):
+        """A Pair<U,V> member must satisfy both U and V bounds."""
+        source = (
+            "type Pair<A,B>\n"
+            "typegroup SpecificPairs { Pair<Int, String> } "
+            "typegroup OnlyInt { Int } typegroup OnlyFloat { Float } "
+            "typegroup OnlyString { String } "
+            "sig inner<T>() -> Int { failure { IOErr when T in SpecificPairs } } "
+            "func inner() { return 1 } "
+            "sig outer<U,V>() -> Int { require U in OnlyFloat "
+            "require V in OnlyString } "
+            "func outer() { return inner<Pair<U,V>>() } "
+            "let x: Int = outer<Float,String>()")
+        checked(source)
+        reachable = (source.replace("require U in OnlyFloat", "require U in OnlyInt")
+                    .replace("outer<Float,String>()", "outer<Int,String>()"))
+        with self.assertRaisesRegex(TypecheckError, "IOErr"):
+            checked(reachable)
+        checked(reachable.replace(
+            "require V in OnlyString }",
+            "require V in OnlyString failure { IOErr } }"))
+
     def test_inherited_cmp_signature_through_relay_and_thunk(self):
         condition = {'failure': 'IOErr', 'when': {'typevar': 'T', 'in': 'BoundedArithmetic'}}
         source = ('guarantee Child extends Ord {} impl Float guarantees Child {} '
