@@ -9,5 +9,8 @@ class TypecheckError(Exception):
 @dataclass
 class EvalError(Exception):
     message: str
+    # Optional runtime evidence; the original error text and type stay unchanged.
+    causal_trace: str | None = None
+
     def __str__(self) -> str:
         return self.message
