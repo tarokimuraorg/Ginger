@@ -1,6 +1,6 @@
 import unittest
 
-from ginger.errors import EvalError, TypecheckError
+from ginger.errors import TypecheckError
 from ginger.runtime.failures import FailureStatus
 from test_failure_contract import checked, recorded
 
@@ -77,8 +77,9 @@ class ResolveStatementScopeTests(unittest.TestCase):
             _, ctx, _ = self.execute(prefix + body + "}}")
             self.assertEqual([e.status for e in ctx.failure_history], statuses)
             self.assertEqual(ctx.get_event(2).caused_by, 1)
-        with self.assertRaisesRegex(EvalError, "uninitialized binding 'a'"):
-            self.execute(prefix + "x = a }}")
+        env, ctx, _ = self.execute(prefix + "x = a }}")
+        self.assertEqual(env["x"].cause_event_id, 2)
+        self.assertEqual(ctx.unresolved_pending(1), (1, 2))
 
     def test_common_initializer_in_function_contract(self):
         body = ("func f() { var x: Int = add<Int>(9007199254740991,1) "
