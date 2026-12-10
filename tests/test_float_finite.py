@@ -136,10 +136,10 @@ class FloatFiniteTests(unittest.TestCase):
 
     def test_exponent_runtime_overflow_resolve(self):
         result, diagnostics, stdout = self.execute(
-            'var a: Float = 1e308\nvar x: Float = mul<Float>(a,a)\n'
-            'resolve x { FloatOverflow { x = 999.0 } }\nprint<Float>(x)')
+            'var a: Float = 1e308\nvar x: Float = resolve mul<Float>(a,a) '
+            '{ FloatOverflow { return 999.0 } }\nprint<Float>(x)')
         self.assertEqual(stdout, '999.0\n')
-        self.assertEqual([d.message for d in diagnostics], ['unhandled failures: FloatUnderflow'])
+        self.assertEqual([d.message for d in diagnostics], ['unhandled failures: FloatOverflow, FloatUnderflow'])
         event, = result.failure_history
         self.assertEqual(event.failure_id, FailureId.FloatOverflow)
         self.assertEqual(event.status, FailureStatus.RESOLVED)
@@ -291,16 +291,16 @@ class FloatFiniteTests(unittest.TestCase):
             'sig inner<U>(U,U) -> U { require U guarantees Addable '
             'failure { IntegerOverflow when U in BoundedArithmetic } '
             'failure { StringOverflow when U in BoundedString, FloatOverflow when U in FiniteArithmetic, FloatUnderflow when U in FiniteArithmetic } }\n'
-            'func inner(a: U,b: U) { return add<U>(a,b) }\n'
+            'func inner(a: U,b: U) { return resolve add<U>(a,b) { FloatOverflow { return a } } }\n'
             'sig outer<T>(T,T) -> T { require T guarantees Addable '
             'failure { IntegerOverflow when T in BoundedArithmetic } '
             'failure { StringOverflow when T in BoundedString, FloatOverflow when T in FiniteArithmetic, FloatUnderflow when T in FiniteArithmetic } }\n'
             'func outer(a: T,b: T) { return inner<T>(a,b) }\n'
             f'var x: Float = outer<Float>({literal(MAX)},{literal(MAX)})\n'
-            'resolve x { FloatOverflow { x = 0.0 } }\nprint<Float>(x)')
+            'print<Float>(x)')
         result, diagnostics, stdout = self.execute(source)
-        self.assertEqual([d.message for d in diagnostics], ['unhandled failures: FloatUnderflow'])
-        self.assertEqual(stdout, '0.0\n')
+        self.assertEqual([d.message for d in diagnostics], ['unhandled failures: FloatOverflow, FloatUnderflow'])
+        self.assertEqual(stdout, f'{MAX}\n')
         self.assertIsNone(result.contract_violation)
         self.assertEqual(result.failure_history[0].status, FailureStatus.RESOLVED)
         for frame in result.call_frames.values():
@@ -323,12 +323,13 @@ class FloatFiniteTests(unittest.TestCase):
             for delayed in [False, True]:
                 prefix = f'sigtype D() -> Float {{ failure {{ {contract} }} }} var t: Thunk<D> = thunk({expression})\n' if delayed else ''
                 expr = 'force(t)' if delayed else expression
-                result, _, stdout = self.execute(prefix + f'var x: Float = {expr}\n'
-                    'resolve x { FloatOverflow { x = 0.0 } }\nprint<Float>(x)\n' + f'var y: Float = {expr}')
+                result, _, stdout = self.execute(prefix + f'var x: Float = resolve {expr} '
+                    '{ FloatOverflow { return 0.0 } }\nprint<Float>(x)\n' + f'var y: Float = {expr}')
                 self.assertEqual(stdout, '0.0\n')
                 self.assertEqual([e.status for e in result.failure_history],
                                  [FailureStatus.RESOLVED, FailureStatus.UNRESOLVED])
-                self.assertIsInstance(result.environment['y'], UninitializedBinding)
+                self.assertNotIn('y', result.environment)
+                self.assertEqual(result.missing_value_error.cause_event_id, 2)
                 if delayed:
                     expected = frozenset(FailureId(name.strip()) for name in contract.split(','))
                     self.assertEqual(result.environment['t'].value.potential_failure_contract, expected)

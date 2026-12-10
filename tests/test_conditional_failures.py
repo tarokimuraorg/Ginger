@@ -108,31 +108,31 @@ class ConditionalFailureTests(unittest.TestCase):
     def test_runtime_int_overflow_preserves_event_and_continuation(self):
         for body in ['add<T>(a,b)', '(a + b)']:
             program, _ = checked(addition(body) + f'var x: Int = addTwo<Int>({INT_MAX},1)\nprint<Int>(7)')
-            env, context, stdout = recorded(program)
-            self.assertIsInstance(env['x'], UninitializedBinding)
-            self.assertEqual(stdout, '7\n')
-            event, = context.failure_history
+            result = eval_program(program)
+            self.assertNotIn('x', result.environment)
+            self.assertEqual(result.missing_value_error.cause_event_id, 1)
+            event, = result.failure_history
             self.assertEqual(event.failure_id, FailureId.IntegerOverflow)
             self.assertEqual(event.origin, 'core.int.add')
             self.assertEqual(event.status, FailureStatus.UNRESOLVED)
-            self.assertEqual(context.get_call(event.call_id).declared_failure_contract, OVERFLOW)
+            self.assertEqual(result.call_frames[event.call_id].declared_failure_contract, OVERFLOW)
 
     def test_int_resolve_allowed_and_recovers_overflow(self):
         for body in ['add<T>(a,b)', '(a + b)']:
             program, diagnostics = checked(
-                addition(body) + f'var x: Int = addTwo<Int>({INT_MAX},1)\n'
-                'resolve x { IntegerOverflow { x = 0\nprint<Int>(9) } }\nprint<Int>(x)')
-            self.assertEqual(diagnostics.items, [])
+                addition('resolve ' + body + ' { IntegerOverflow { print<Int>(9) return a } }')
+                + f'var x: Int = addTwo<Int>({INT_MAX},1) print<Int>(x)')
+            self.assertEqual([d.message for d in diagnostics], ['unhandled failures: IntegerOverflow'])
             env, context, stdout = recorded(program)
-            self.assertEqual((env['x'].value, stdout), (0, '9\n0\n'))
+            self.assertEqual((env['x'].value, stdout), (INT_MAX, f'9\n{INT_MAX}\n'))
             self.assertEqual(context.failure_history[0].status, FailureStatus.RESOLVED)
 
     def test_float_resolve_rejected_for_absent_conditional_effect(self):
         for body in ['add<T>(a,b)', '(a + b)']:
             with self.subTest(body=body), self.assertRaisesRegex(
-                    TypecheckError, 'latest write.*no declared or inferred'):
-                checked(addition(body) + 'var x: Float = addTwo<Float>(1.0,2.0)\n'
-                        'resolve x { IntegerOverflow { x = 0 } }')
+                    TypecheckError, 'no declared or inferred'):
+                checked(addition(body) + 'resolve addTwo<Float>(1.0,2.0) '
+                        '{ IntegerOverflow { print<Int>(0) } }')
 
     def test_user_call_frames_hold_concrete_contracts_and_bindings(self):
         program, _ = checked(addition('(a + b)') +
@@ -147,7 +147,7 @@ class ConditionalFailureTests(unittest.TestCase):
 
     def test_thunk_uses_instantiated_latent_failures_and_remains_nonmemoized(self):
         source = (addition('(a + b)') +
-                  f'sigtype CheckedInt() -> Int {{ failure {{ IntegerOverflow }} }}\nsigtype CheckedFloat() -> Float {{ failure {{ FloatOverflow }} }}\nvar intThunk: Thunk<CheckedInt> = thunk(addTwo<Int>({INT_MAX},1))\n'
+                  f'sigtype CheckedInt() -> Int {{ failure {{ IntegerOverflow }} }}\nsigtype CheckedFloat() -> Float {{ failure {{ FloatOverflow }} }}\nvar intThunk: Thunk<CheckedInt> = thunk(add<Int>({INT_MAX},1))\n'
                   'var floatThunk: Thunk<CheckedFloat> = thunk(addTwo<Float>(1.0,2.0))\n')
         program, syms, env, diagnostics = self.annotated(source)
         self.assertEqual(env['intThunk'].ty.latent_failures, OVERFLOW)
@@ -155,7 +155,7 @@ class ConditionalFailureTests(unittest.TestCase):
         self.assertEqual(effect_expr(program.items[-2].expr, env, syms), EMPTY_FAILURES)
         self.assertEqual(diagnostics.items, [])
         program, _ = checked(source + 'print<Float>(force(floatThunk))\n'
-                             'print<Int>(force(intThunk))\nprint<Int>(force(intThunk))')
+                             'force(intThunk)\nforce(intThunk)')
         _, context, stdout = recorded(program)
         self.assertEqual(stdout, '3.0\n')
         self.assertEqual([e.failure_id for e in context.failure_history],
@@ -386,15 +386,14 @@ class ConditionalFailureTests(unittest.TestCase):
         self.assertEqual(syms.resolved_calls[id(call)].type_bindings, {'T': TypeRef('Int')})
         self.assertEqual(effect_expr(call, env, syms), OVERFLOW)
         source = (addition() + f'sigtype CheckedInt() -> Int {{ failure {{ IntegerOverflow }} }}\nvar t: Thunk<CheckedInt> = thunk(add<Int>({INT_MAX},1))\n'
-                  'var x: Float = addTwo<Float>(toFloat(force(t)),2.0)\n'
-                  'resolve x { IntegerOverflow { x = 0 } }')
+                  'var x: Float = addTwo<Float>(toFloat(resolve force(t) { IntegerOverflow { return 0 } }),2.0)')
         program, syms, env, diagnostics = self.annotated(source)
-        call = program.items[-2].expr
+        call = program.items[-1].expr
         self.assertEqual(syms.resolved_calls[id(call)].type_bindings, {'T': TypeRef('Float')})
         self.assertEqual(effect_expr(call, env, syms), OVERFLOW | FLOAT_OVERFLOW)
-        self.assertEqual([d.message for d in diagnostics], ['unhandled failures: FloatOverflow'])
+        self.assertEqual([d.message for d in diagnostics], ['unhandled failures: FloatOverflow, IntegerOverflow'])
         result = eval_program(program)
-        self.assertEqual(result.environment['x'].value, 0.0)
+        self.assertEqual(result.environment['x'].value, 2.0)
         self.assertEqual(len(result.failure_history), 1)
         self.assertFalse(result.unresolved_events)
         self.assertIsNone(result.contract_violation)

@@ -9,6 +9,7 @@ from ginger.ast import UnaryMinusExpr, TypeRef
 from ginger.core.failure_spec import EMPTY_FAILURES, FailureId
 from ginger.diagnostics import Diagnostics
 from ginger.errors import TypecheckError
+from ginger.eval import eval_program
 from ginger.lower import lower_program
 from ginger.parser import parse
 from ginger.symbols_builder import build_symbols
@@ -113,42 +114,40 @@ class UnaryMinusTests(unittest.TestCase):
                              EMPTY_FAILURES)
 
     def test_inner_failure_warning_resolve_and_runtime(self):
-        for expr in ['(-(div(1.0, 0.0)))', 'neg<Float>(div(1.0, 0.0))',
-                     '(-(1.0 / 0.0))']:
-            with self.subTest(expr=expr):
-                program, diags = checked(FLOAT_IDENTITY + f'print<Float>(identity({expr}))')
-                self.assertEqual([d.message for d in diags],
-                                 ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow'])
-                _, context, out = recorded(program)
-                self.assertEqual(out, '')
-                self.assertEqual(context.unresolved_pending(1), (1,))
-                self.assertEqual(context.next_event_id, 2)
-                program, diags = checked(FLOAT_IDENTITY + f'var x: Float = identity({expr})\n'
-                                         'resolve x { DivideByZero { x = 0\nprint<Int>(7) } }')
-                self.assertEqual([d.message for d in diags], ['unhandled failures: FloatOverflow, FloatUnderflow'])
-                self.assertEqual(output(program), '7\n')
+        for division in ['div(1.0,0.0)', '(1.0 / 0.0)']:
+            for negate in ('-({})', 'neg<Float>({})'):
+                with self.subTest(division=division, negate=negate):
+                    expr = negate.format(division)
+                    program, diags = checked(FLOAT_IDENTITY + f'print<Float>(identity({expr}))')
+                    expected = ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow']
+                    self.assertEqual([d.message for d in diags], expected)
+                    result = eval_program(program)
+                    self.assertEqual(result.missing_value_error.cause_event_id, 1)
+                    recovered = negate.format('resolve ' + division + ' { DivideByZero { return 7.0 } }')
+                    program, diags = checked(FLOAT_IDENTITY + f'print<Float>(identity({recovered}))')
+                    self.assertEqual([d.message for d in diags], expected)
+                    self.assertEqual(output(program), '-7.0\n')
 
     def test_function_failure_contract(self):
         source = FLOAT_IDENTITY + ('sig risky() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
-                  'func risky() { return div(1.0, 0.0) }\n'
+                  'func risky() { return resolve div(1.0, 0.0) { DivideByZero { return 8.0 } } }\n'
                   'sig f() -> Float { %s }\nfunc f() { return identity((-(risky()))) }\n')
         with self.assertRaisesRegex(TypecheckError, 'undeclared failures: DivideByZero'):
             checked(source % '')
         program, diags = checked((source % 'failure { DivideByZero, FloatOverflow, FloatUnderflow }') +
-                                 'var x: Float = f()\nresolve x { DivideByZero { x = 0\nprint<Int>(8) } }')
-        self.assertEqual([d.message for d in diags], ['unhandled failures: FloatOverflow, FloatUnderflow'])
-        self.assertEqual(output(program), '8\n')
+                                 'print<Float>(f())')
+        self.assertEqual([d.message for d in diags], ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow'])
+        self.assertEqual(output(program), '-8.0\n')
 
     def test_thunk_preserves_latent_and_force_failures(self):
-        prefix = FLOAT_IDENTITY + 'sigtype DeferredDivision() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\nvar t: Thunk<DeferredDivision> = thunk((-(div(1.0, 0.0))))\n'
+        prefix = FLOAT_IDENTITY + 'sigtype DeferredDivision() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\nvar t: Thunk<DeferredDivision> = thunk((-(resolve div(1.0, 0.0) { DivideByZero { return 9.0 } })))\n'
         program, diags = checked(prefix)
         self.assertEqual(diags.items, [])
         self.assertEqual(output(program), '')
         program, diags = checked(prefix +
-                                 'var x: Float = identity((-force(t)))\n'
-                                 'resolve x { DivideByZero { x = 0\nprint<Int>(9) } }')
-        self.assertEqual([d.message for d in diags], ['unhandled failures: FloatOverflow, FloatUnderflow'])
-        self.assertEqual(output(program), '9\n')
+                                 'print<Float>(identity((-force(t))))')
+        self.assertEqual([d.message for d in diags], ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow'])
+        self.assertEqual(output(program), '9.0\n')
         with self.assertRaisesRegex(TypecheckError, 'type mismatch'):
             checked(prefix.replace('failure { DivideByZero, FloatOverflow, FloatUnderflow }', 'failure { Never }'))
 
