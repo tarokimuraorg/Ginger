@@ -145,9 +145,9 @@ func g() { f() }
     def test_function_contracts_are_never_deferred_by_dependencies(self):
         prefix = "sig h() -> Unit {}\nfunc h() {}\n"
         with self.assertRaisesRegex(TypecheckError, "undeclared failures: DivideByZero"):
-            checked(prefix + "sig f() -> Unit {}\nfunc f() { h()\nprint<Float>(div(1.0,0.0)) }")
+            checked(prefix + "sig f() -> Unit {}\nfunc f() { h()\ndiv(1.0,0.0) }")
         prefix = ("sig h() -> Unit { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n"
-                  "func h() { print<Float>(div(1.0,0.0)) }\n"
+                  "func h() { div(1.0,0.0) }\n"
                   "sig middle() -> Unit { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\nfunc middle() { h() }\n")
         with self.assertRaisesRegex(TypecheckError, "undeclared failures: DivideByZero"):
             checked(prefix + "sig caller() -> Unit {}\nfunc caller() { middle() }")
@@ -168,8 +168,8 @@ func g() { f() }
         with patch.dict(BUILTINS, {'core.int.print': fail}):
             _, context, _ = recorded(program)
         self.assertEqual([e.failure_id for e in context.failure_history], [FailureId.IOErr])
-        program, diags = checked(prefix + "var x: Unit = h(1)\n"
-                                 "resolve x { IOErr { x = print<Int>(0) } }")
+        program, diags = checked(prefix + "resolve h(1) "
+                                 "{ IOErr { print<Int>(0) } }")
         self.assertEqual(diags.items, [])
         original_print = BUILTINS['core.int.print']
         def fail_once(value):
@@ -184,9 +184,9 @@ func g() { f() }
                            "func f(t: Thunk<DeferredDivision>) { return force(t) }")
         self.assertEqual(diags.items, [])
         program, diags = checked("sigtype DeferredDivision() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\nvar t: Thunk<DeferredDivision> = thunk(div(1.0,0.0))\n"
-                                 "var x: Float = force(t)\n"
-                                 "resolve x { DivideByZero { x = 0\nprint<Int>(0) } }")
-        self.assertEqual([d.message for d in diags], ['unhandled failures: FloatOverflow, FloatUnderflow'])
+                                 "resolve force(t) "
+                                 "{ DivideByZero { print<Int>(0) } }")
+        self.assertEqual([d.message for d in diags], ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow'])
         self.assertEqual(output(program), "0\n")
 
     def test_thunk_return_type_still_checked(self):
