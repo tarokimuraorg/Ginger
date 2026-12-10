@@ -52,4 +52,4 @@ print<Int>(force(t1))
 
 // エラー：ginger.errors.TypecheckError: 契約名を1つ指定します
 //var t4: Thunk<Int, Never> = thunk(1)
-//print<Int>(force(t4))
+//print<Int>(force(t4))force(t1)

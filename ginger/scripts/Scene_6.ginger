@@ -36,19 +36,18 @@ failureset CalculationFailure {
 
 var t1: Thunk<DeferredFloatCalculationFailure> = thunk(div(1.0,0.0))
 
-var first: Float = force(t1)
-resolve first {
+var first: Float = resolve force(t1) {
     DivideByZero {
-        first = 0
+        return 0
     }
     FloatOverflow {
-        first = 1
+        return 1
     }
     FloatUnderflow {
-        first = 0
+        return 0
     }
     IOErr {
-        first = 2
+        return 2
     }
 }
 
@@ -56,17 +55,15 @@ print<Float>(first)
 
 var t2: Thunk<DeferredDivision> = thunk(div(10.0,2.0))
 
-var second: Float = force(t2)
-
-resolve second {
+var second: Float = resolve force(t2) {
     FloatOverflow {
-        second = 0
+        return 0
     }
     FloatUnderflow {
-        second = 0
+        return 0
     }
     DivideByZero {
-        second = 1
+        return 1
     }
 }
 

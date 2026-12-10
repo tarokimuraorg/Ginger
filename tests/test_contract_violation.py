@@ -16,8 +16,8 @@ class ContractViolationTests(unittest.TestCase):
         return evaluator._eval_program_with_context(checked(source)[0], context)
 
     def test_function_boundary_checks_value_unit_and_no_value(self):
-        for typ, body in [('Int', 'print<Float>(div(1.0,0.0))\nreturn 3'),
-                          ('Unit', 'print<Float>(div(1.0,0.0))'),
+        for typ, body in [('Int', 'div(1.0,0.0)\nreturn 3'),
+                          ('Unit', 'div(1.0,0.0)'),
                           ('Float', 'return div(1.0,0.0)')]:
             with self.subTest(typ=typ):
                 context = RuntimeContext()
@@ -56,7 +56,8 @@ class ContractViolationTests(unittest.TestCase):
                             self.execute(source, context)
                         self.assertEqual(caught.exception.violating_function_or_builtin, missing)
                     else:
-                        self.execute(source, context)
+                        with self.assertRaises(evaluator.MissingValueError):
+                            self.execute(source, context)
                         self.assertTrue(all(context.unresolved_pending(i) == (1,) for i in (1, 2, 3)))
                 self.assertEqual(len(context.failure_history), 1)
                 self.assertEqual(context.failure_history[0].call_id, 3)
@@ -91,7 +92,7 @@ class ContractViolationTests(unittest.TestCase):
         context = RuntimeContext()
         stream = io.StringIO()
         with redirect_stdout(stream):
-            self.execute('print<Float>(div(1.0,0.0))\nprint<Int>(3)', context)
+            self.execute('div(1.0,0.0)\nprint<Int>(3)', context)
         self.assertEqual(stream.getvalue(), '3\n')
         self.assertIsNone(context.last_contract_violation)
         self.assertEqual(context.unresolved_pending(1), (1,))

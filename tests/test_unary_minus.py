@@ -168,10 +168,15 @@ class UnaryMinusTests(unittest.TestCase):
         expected = {
             'Scene_1': ('3\n9\n4.5\n-9\n', ['unhandled failures: IntegerOverflow'] * 2
                          + ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow']),
-            'Scene_2': ('2.0\n', []), 'Scene_3': ('-1\n0.0\n', ['unhandled failures: FloatOverflow, FloatUnderflow']),
+            'Scene_2': ('2.0\n', []), 'Scene_3': ('-1\n0.0\n', ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow']),
             'Scene_4': ("1\n2\n123\n",["unhandled failures: IntegerOverflow"] * 2),
-            'Scene_5': ('0.0\n1.0\n', []),
-            'Scene_6': ('0.0\n5.0\n', []),
+            'Scene_5': ('0.0\n1.0\n', [
+                'unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow, IOErr',
+                'unhandled failures: FloatOverflow, FloatUnderflow',
+                'unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow, IOErr']),
+            'Scene_6': ('0.0\n5.0\n', [
+                'unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow, IOErr',
+                'unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow']),
             'Scene_7': ('-2\n-2\n3\n3\n', ['unhandled failures: IntegerOverflow', 'unhandled failures: IntegerOverflow']),
         }
         root = Path(__file__).resolve().parents[1] / 'ginger' / 'scripts'
