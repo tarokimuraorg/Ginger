@@ -1,5 +1,7 @@
 """Direct causes across user calls, without changing pending-event ownership."""
+import io
 import unittest
+from contextlib import redirect_stdout
 from unittest.mock import patch
 
 import ginger.eval as evaluator
@@ -30,178 +32,92 @@ class FailedArgumentRecoveryTests(unittest.TestCase):
             FailureStatus.RESOLVED if i in resolved else FailureStatus.UNRESOLVED
             for i in range(1, count + 1)])
 
-    def test_builtin_and_identity_recover_original_overflow(self):
-        for expr in (FAILED, f'identity({FAILED})'):
-            with self.subTest(expr=expr):
-                env, context, out = self.run_source(IDENTITY + THUNK + f'var x: Float = {expr}\n'
-                    'resolve x { IntegerOverflow { x = 2.0 } }\nprint<Float>(x)')
-                self.assertEqual(out, '2.0\n')
-                self.assertEqual(env['x'].value, 2.0)
+    def test_recover_at_force_before_passing_to_consumers(self):
+        recovered = "toFloat(resolve force(t) { IntegerOverflow { return 2 } })"
+        for consumer in (recovered, f"identity({recovered})", f"ignore(identity({recovered}))"):
+            with self.subTest(consumer=consumer):
+                env, context, _ = self.run_source(IDENTITY + IGNORE + THUNK + "var x: Float = " + consumer)
+                self.assertEqual(env["x"].value, 10.0 if consumer.startswith("ignore") else 2.0)
                 self.assert_events(context, (1,))
-                event = context.get_event(1)
-                self.assertEqual((event.failure_id, event.origin, event.call_id),
-                                 (FailureId.IntegerOverflow, 'core.int.add', 1))
-                self.assertIsNone(event.caused_by)
-                self.assertTrue(all(not context.unresolved_pending(i) for i in context.call_frames))
+                self.assertEqual(context.get_event(1).origin, "core.int.add")
+                self.assertEqual(context.get_event(1).call_id, 1)
 
-    def test_identity_returns_no_value_and_records_failed_write(self):
-        env, context, out = self.run_source(IDENTITY + THUNK + f'var x: Float = identity({FAILED})')
-        self.assertIsInstance(env['x'], evaluator.UninitializedBinding)
-        self.assertFalse(hasattr(env['x'], 'value'))
-        self.assertEqual(env['x'].cause_event_id, 1)
-        self.assertEqual(context._binding_writes[1, 'x'].cause_event_ids, (1,))
-        self.assertEqual(context._binding_writes[1, 'x'].successful_writes, 0)
-        self.assertEqual(out, '')
-        self.assert_events(context)
-        identity = next(f for f in context.call_frames.values() if f.function_name == 'identity')
-        self.assertEqual(identity.pending_event_ids, ())
-        self.assertEqual([(s.scope, s.statement_kind) for s in context.incomplete_statements],
-                         [('identity', 'ReturnStmt'), ('<program>', 'VarDecl')])
+    def test_missing_argument_cannot_create_a_parameter_or_snapshot(self):
+        capture = ("sigtype Deferred() -> Float {} sig capture(Float) -> Float {} "
+                   "func capture(x: Float) { let saved: Thunk<Deferred> = thunk(x) return force(saved) } ")
+        copy = "sig copy(Float) -> Float {} func copy(x: Float) { var local: Float = x return local } "
+        for consumer in ("identity", "ignore", "capture", "copy"):
+            with self.subTest(consumer=consumer):
+                result = evaluator.eval_program(checked(
+                    IDENTITY + IGNORE + capture + copy + THUNK + f"var x: Float = {consumer}({FAILED})")[0])
+                self.assertNotIn("x", result.environment)
+                self.assertEqual(result.missing_value_error.cause_event_id, 1)
+                self.assertEqual(len(result.call_frames), 1)
+                self.assertEqual(len(result.unresolved_events), 1)
 
-    def test_ignore_success_and_resolve_noop(self):
-        env, context, out = self.run_source(IGNORE + THUNK + f'var x: Float = ignore({FAILED})\n'
-            'resolve x { IntegerOverflow { x = 2.0\nprint<Int>(999) } }\nprint<Float>(x)')
-        self.assertEqual(out, '10.0\n')
-        self.assertEqual(env['x'].value, 10.0)
-        self.assertEqual(context._binding_writes[1, 'x'].cause_event_ids, ())
-        self.assert_events(context)
-        self.assertEqual(context.unresolved_pending(1), (1,))
+    def test_parameter_has_no_failure_to_handle(self):
+        for prefix in ("", "let saved: Thunk<Deferred> = thunk(x) "):
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(TypecheckError, "target expression"):
+                checked("sigtype Deferred() -> Float {} sig f(Float) -> Float {} func f(x: Float) { "
+                        + prefix + "return resolve x { DivideByZero { return 0.0 } } }")
 
-    def test_later_argument_and_body_side_effect_order(self):
-        source = ('sig mark() -> Float {}\nfunc mark() { print<Int>(2) return 3.0 }\n'
-                  'sig first(Float,Float) -> Float {}\n'
-                  'func first(a: Float,b: Float) { print<Int>(3) return a\nprint<Int>(999) }\n'
-                  'print<Int>(1)\nvar x: Float = first(div(1.0,0.0),mark())\n'
-                  'resolve x { DivideByZero { x = 4.0 } }\nprint<Float>(x)')
-        _, context, out = self.run_source(source)
-        self.assertEqual(out, '1\n2\n3\n4.0\n')
-        self.assert_events(context, (1,))
+    def test_later_argument_and_body_side_effects_skip_on_missing_value(self):
+        source = ("sig mark() -> Float {} func mark() { print<Int>(2) return 3.0 } "
+                  "sig first(Float,Float) -> Float {} func first(a: Float,b: Float) { print<Int>(3) return a } "
+                  "print<Int>(1) var x: Float = first(div(1.0,0.0),mark())")
+        stream = io.StringIO()
+        with redirect_stdout(stream):
+            result = evaluator.eval_program(checked(source)[0])
+        self.assertEqual(stream.getvalue(), "1\n")
+        self.assertEqual(result.missing_value_error.cause_event_id, 1)
+        self.assertEqual(len(result.call_frames), 1)
 
-    def two_failures(self, name, expression=False):
-        prefix = ('sig choose(Float,Float) -> Float {}\n'
-                  f'func choose(a: Float,b: Float) {{ return {name} }}\n')
-        call = 'choose(div(1.0,0.0),div(2.0,0.0))'
-        suffix = (f'var x: Float = resolve {call} {{ DivideByZero {{ return 7.0 }} }}' if expression else
-                  f'var x: Float = {call}\nresolve x {{ DivideByZero {{ x = 7.0 }} }}')
-        return self.run_source(prefix + suffix + '\nprint<Float>(x)')
-
-    def test_first_failure_is_direct_cause(self):
-        _, context, out = self.two_failures('a')
-        self.assertEqual(out, '7.0\n')
-        self.assert_events(context, (1,), 2)
-
-    def test_second_failure_is_direct_cause(self):
-        _, context, out = self.two_failures('b')
-        self.assertEqual(out, '7.0\n')
-        self.assert_events(context, (2,), 2)
-
-    def test_expression_resolve_uses_selected_parameter_cause(self):
-        for name, cause in [('a', 1), ('b', 2)]:
-            with self.subTest(name=name):
-                _, context, out = self.two_failures(name, expression=True)
-                self.assertEqual(out, '7.0\n')
-                self.assert_events(context, (cause,), 2)
+    def test_first_missing_argument_preempts_outer_handler(self):
+        for returned in ("a", "b"):
+            for target in ("resolve choose(div(1.0,0.0),div(2.0,0.0)) { DivideByZero {} }",
+                           "var x: Float = resolve choose(div(1.0,0.0),div(2.0,0.0)) "
+                           "{ DivideByZero { return 7.0 } }"):
+                with self.subTest(returned=returned, target=target):
+                    result = evaluator.eval_program(checked(
+                        f"sig choose(Float,Float) -> Float {{}} func choose(a: Float,b: Float) {{ return {returned} }} "
+                        + target)[0])
+                    self.assertEqual(len(result.unresolved_events), 1)
+                    self.assertEqual(result.missing_value_error.cause_event_id, 1)
+                    self.assertEqual(result.value_recoveries, ())
+                    self.assertEqual(len(result.call_frames), 1)
 
     def test_successful_argument_pending_is_not_direct_cause(self):
-        source = IGNORE + ('sig first(Float,Float) -> Float {}\n'
-            'func first(a: Float,b: Float) { return a }\n'
-            'var x: Float = first(div(1.0,0.0),ignore(div(2.0,0.0)))\n'
-            'resolve x { DivideByZero { x = 7.0 } }\nprint<Float>(x)')
-        _, context, out = self.run_source(source)
-        self.assertEqual(out, '7.0\n')
-        self.assert_events(context, (1,), 2)
-
-    def test_body_failure_does_not_replace_parameter_cause(self):
-        source = (f'sig first(Float) -> Float {{ failure {{ {DIV_FAILURES} }} }}\n'
-            'func first(a: Float) { print<Float>(div(2.0,0.0)) return a }\n'
-            'var x: Float = first(div(1.0,0.0))\n'
-            'resolve x { DivideByZero { x = 7.0 } }')
-        _, context, _ = self.run_source(source)
-        self.assert_events(context, (1,), 2)
-        frame = next(f for f in context.call_frames.values() if f.function_name == 'first')
-        self.assertEqual(frame.pending_event_ids, (2,))
-        self.assertEqual(context.get_event(2).call_id, frame.call_id)
+        source = (f"sig pending() -> Float {{ failure {{ {DIV_FAILURES} }} }} "
+                  "func pending() { div(1.0,0.0) return 1.0 } "
+                  "var x: Float = resolve div(pending(),0.0) { DivideByZero { return 7.0 } }")
+        env, context, _ = self.run_source(source)
+        self.assertEqual(env["x"].value, 7.0)
+        self.assert_events(context, (2,), 2)
+        self.assertEqual([e.call_id for e in context.failure_history], [2, 1])
 
     def test_multilevel_identity_retains_origin_and_frame_ownership(self):
-        source = IDENTITY + ('sig outer(Float) -> Float {}\n'
-            'func outer(x: Float) { return identity(x) }\n')
-        _, context, out = self.run_source(source + THUNK + f'var x: Float = outer({FAILED})\n'
-            'resolve x { IntegerOverflow { x = 2.0 } }\nprint<Float>(x)')
-        self.assertEqual(out, '2.0\n')
+        source = (IDENTITY + "sig outer(Float) -> Float {} func outer(x: Float) { return identity(x) } "
+                  + THUNK + "var x: Float = outer(toFloat(resolve force(t) { IntegerOverflow { return 2 } }))")
+        env, context, _ = self.run_source(source)
+        self.assertEqual(env["x"].value, 2.0)
         self.assert_events(context, (1,))
         self.assertEqual(context.get_event(1).call_id, 1)
         self.assertTrue(all(not f.pending_event_ids for f in context.call_frames.values() if f.call_id != 1))
 
-    def test_multilevel_ignore_keeps_success_and_pending(self):
-        source = IGNORE + 'sig outer(Float) -> Float {}\nfunc outer(x: Float) { return ignore(x) }\n'
-        _, context, out = self.run_source(source + THUNK + f'print<Float>(outer({FAILED}))')
-        self.assertEqual(out, '10.0\n')
-        self.assert_events(context)
-
-    def test_snapshot_read_in_same_frame_propagates(self):
-        source = ('sigtype DeferredFloat() -> Float { failure { Never } }\nsig capture(Float) -> Float {}\nfunc capture(x: Float) {\n'
-                  'var t: Thunk<DeferredFloat> = thunk(x)\nreturn force(t) }\n'
-                  'var result: Float = capture(div(1.0,0.0))')
-        context = RuntimeContext()
-        evaluator._eval_program_with_context(checked(source)[0], context)
-        self.assertEqual(context.incomplete_statements[-1].related_event_ids, (1,))
-        self.assert_events(context)
-        self.assertIsNone(context.last_contract_violation)
-
-    def test_resolved_parameter_still_has_no_value(self):
-        source = ('sig recover(Float) -> Float {}\nfunc recover(x: Float) {\n'
-                  'var y: Float = resolve x { DivideByZero { return 3.0 } }\n'
-                  'return x }\nvar result: Float = recover(div(1.0,0.0))')
-        context = RuntimeContext()
-        evaluator._eval_program_with_context(checked(source)[0], context)
-        self.assertEqual(context.incomplete_statements[-1].related_event_ids, (1,))
-        self.assert_events(context, (1,))
-
-    def test_resolved_snapshot_does_not_restore_value(self):
-        source = ('sigtype DeferredFloat() -> Float { failure { Never } }\nsig capture(Float) -> Thunk<DeferredFloat> {}\nfunc capture(x: Float) {\n'
-                  'var t: Thunk<DeferredFloat> = thunk(x)\n'
-                  'var y: Float = resolve x { DivideByZero { return 3.0 } }\nreturn t }\n'
-                  'var t: Thunk<DeferredFloat> = capture(div(1.0,0.0))\nprint<Float>(force(t))')
-        context = RuntimeContext()
-        evaluator._eval_program_with_context(checked(source)[0], context)
-        self.assertEqual(context.incomplete_statements[-1].related_event_ids, (1,))
-        self.assert_events(context, (1,))
-
-    def test_failed_local_write_is_not_a_parameter(self):
-        source = 'sig copy(Float) -> Float {}\nfunc copy(x: Float) { var y: Float = x\nreturn y }\n'
-        context = RuntimeContext()
-        evaluator._eval_program_with_context(checked(source + 'var result: Float = copy(div(1.0,0.0))')[0], context)
-        self.assertEqual(context.incomplete_statements[-1].related_event_ids, (1,))
-        self.assert_events(context)
-
-    def test_wrapper_ignore_never_is_rejected(self):
-        source = IGNORE + CONTRACT + ('sig wrapper() -> Float { failure { Never } }\nfunc wrapper() {\n' + BINDING +
-            'var x: Float = ignore(toFloat(force(t)))\n'
-            'resolve x { IntegerOverflow { x = 2.0 } }\nreturn x }\nvar result: Float = wrapper()')
+    def test_missing_arguments_require_static_contract_even_for_ignoring_callee(self):
+        source = IGNORE + CONTRACT + "sig wrapper() -> Float { failure { Never } } func wrapper() { " + BINDING
+        source += "return ignore(toFloat(force(t))) } var result: Float = wrapper()"
         with self.assertRaisesRegex(TypecheckError, "func 'wrapper'.*IntegerOverflow"):
             checked(source)
-        program, _ = checked(source.replace('sig wrapper() -> Float { failure { Never } }',
-                            'sig wrapper() -> Float { failure { IntegerOverflow } }'))
-        env, context, _ = recorded(program)
-        self.assertEqual(env['result'].value, 10.0)
-        self.assert_events(context)
-
-    def test_static_safe_local_identity_resolve_matches_runtime(self):
-        source = ('sig keep(Int) -> Int {}\nfunc keep(x: Int) { return x }\n'
-            'sig safe() -> Int { failure { Never } }\nfunc safe() {\n'
-            'var x: Int = keep(add<Int>(9007199254740991,1))\n'
-            'resolve x { IntegerOverflow { x = 2 } }\nreturn x }\nprint<Int>(safe())')
-        program, diagnostics = checked(source)
-        self.assertEqual(diagnostics.items, [])
-        _, context, out = recorded(program)
-        self.assertEqual(out, '2\n')
-        self.assert_events(context, (1,))
+        result = evaluator.eval_program(checked(source.replace("wrapper() -> Float { failure { Never }",
+                                                               "wrapper() -> Float { failure { IntegerOverflow }"))[0])
+        self.assertEqual(result.missing_value_error.cause_event_id, 1)
+        self.assertNotIn("result", result.environment)
 
     def test_multiple_argument_effects_cannot_be_discharged_together(self):
-        source = ('sig first(Int,Int) -> Int {}\nfunc first(a: Int,b: Int) { return a }\n'
-            'sig wrapper() -> Int {}\nfunc wrapper() {\n'
-            'var x: Int = first(add<Int>(9007199254740991,1),add<Int>(9007199254740991,1))\n'
-            'resolve x { IntegerOverflow { x = 2 } }\nreturn x }')
+        source = ("sig first(Int,Int) -> Int {} func first(a: Int,b: Int) { return a } "
+                  "sig wrapper() -> Unit {} func wrapper() { resolve first(add<Int>(1,1),add<Int>(1,2)) "
+                  "{ IntegerOverflow {} } }")
         with self.assertRaisesRegex(TypecheckError, "func 'wrapper'.*IntegerOverflow"):
             checked(source)
 
@@ -222,19 +138,18 @@ class FailedArgumentRecoveryTests(unittest.TestCase):
 
     def test_handler_without_return_is_rejected_before_recovery(self):
         source = ('var x: Float = resolve div(1.0,0.0) { DivideByZero {\n'
-                  'print<Float>(div(2.0,0.0)) } }\nresolve x { DivideByZero { x = 3.0 } }')
+                  'print<Float>(div(2.0,0.0)) } }')
         with self.assertRaisesRegex(TypecheckError, "requires return"):
             checked(source)
 
     def test_failed_handler_return_uses_its_direct_cause(self):
         source = ('sig first(Float,Float) -> Float {}\nfunc first(a: Float,b: Float) { return a }\n'
             'var x: Float = resolve div(1.0,0.0) { DivideByZero {\n'
-            'return first(div(2.0,0.0),div(3.0,0.0)) } }\n'
-            'resolve x { DivideByZero { x = 4.0 } }')
-        _, context, _ = self.run_source(source)
-        self.assert_events(context, (2,), 3)
-        self.assertEqual(context.get_event(2).caused_by, 1)
-        self.assertEqual(context.get_event(3).caused_by, 1)
+            'return first(div(2.0,0.0),div(3.0,0.0)) } }')
+        result = evaluator.eval_program(checked(source)[0])
+        self.assertEqual(result.missing_value_error.cause_event_id, 2)
+        self.assertEqual([event.caused_by for event in result.unresolved_events], [None, 1])
+        self.assertFalse(result.value_recoveries)
 
     def test_result_cause_is_explicit_and_validated(self):
         result = EvalResult(NoValue(), (1, 2), 1)

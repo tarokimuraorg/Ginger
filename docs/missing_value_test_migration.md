@@ -39,3 +39,7 @@
 | `test_return_ends_body_and_no_value_cause_reaches_initializer` | A | 関数の return が停止し、caller の初期化結果と後続の出力は生じない。 |
 | `test_value_and_unit_with_pending` | A | print の引数で停止するため正常値・Unit の return に到達しない。 |
 | `test_reassignment_and_recovery` | A | 失敗した文字列再代入は旧値を保持。値の回復は RHS の式形式で行う。 |
+
+## 失敗した実引数
+
+以前は失敗した実引数を仮引数に束縛できたため、callee が第1・第2引数を返す場合、無視する場合、別の関数へ中継する場合、Thunk に保存する場合の原因選択を個別にテストしていた。現在は最初の実引数の値欠如で停止する。これらを test_failed_argument_recovery.py のパラメータ化したテストに統合し、callee のフレームが作られないことと原因 ID を確認する。force の直後に代替値を生成した場合の型変換、identity と ignore への引き渡し、pending を伴う正常引数、caller の実行時契約は別々に検証する。
