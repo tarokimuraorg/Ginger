@@ -43,3 +43,7 @@
 ## 失敗した実引数
 
 以前は失敗した実引数を仮引数に束縛できたため、callee が第1・第2引数を返す場合、無視する場合、別の関数へ中継する場合、Thunk に保存する場合の原因選択を個別にテストしていた。現在は最初の実引数の値欠如で停止する。これらを test_failed_argument_recovery.py のパラメータ化したテストに統合し、callee のフレームが作られないことと原因 ID を確認する。force の直後に代替値を生成した場合の型変換、identity と ignore への引き渡し、pending を伴う正常引数、caller の実行時契約は別々に検証する。
+
+## 書き込み履歴と handler のスコープ
+
+旧 LatestWriteTests の最後の書き込み選択、後続 resolve による再試行、成功代入による回復資格の消去、複数 handler による同じ書き込みの順次処理は、binding に失敗値を保存しないため到達しない。AssignmentRecoveryTests は旧値の保存、再評価した別イベント、同一 ID の種類を持つイベントの区別、呼び出しフレームごとの所有権、force の再評価を検証する。ResolveTests は直接の原因、引数が先に停止する場合、handler 中と終了後の因果関係、部分的な警告、値の widening、fatal なホストエラーの区別を担当する。旧構文の共通宣言領域は廃止し、ResolveStatementScopeTests で各 handler 内の宣言と外側の binding の可視性を検証する。
