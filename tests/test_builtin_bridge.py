@@ -4,6 +4,7 @@ from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
 
 import ginger.eval as evaluator
+from ginger.errors import MissingValueError
 from ginger.ast import TypeRef
 from ginger.builtin import BUILTINS, builtin_failure_contract, call_builtin
 from ginger.core.failure_spec import EMPTY_FAILURES, FailureId, failures
@@ -58,7 +59,7 @@ class BuiltinBridgeTests(unittest.TestCase):
             return result
         stream = io.StringIO()
         with patch('ginger.eval.invoke_builtin', side_effect=observe), redirect_stdout(stream):
-            self.run_source('print<Float>(div(1.0,0.0))\nprint<Int>(3)')
+            self.run_source('div(1.0,0.0)\nprint<Int>(3)')
         self.assertEqual(stream.getvalue(), '3\n')
         self.assertEqual(len(self.context.failure_history), 1)
         event = self.context.failure_history[0]
@@ -82,13 +83,11 @@ class BuiltinBridgeTests(unittest.TestCase):
     def test_resolve_preserves_builtin_event_history(self):
         stream = io.StringIO()
         with redirect_stdout(stream):
-            self.run_source('var x: Float = div(1.0,0.0)\n'
-                            'resolve x { DivideByZero { x = 2\nprint<Int>(2) } }\n'
-                            'var y: Float = div(1.0,0.0)\n'
-                            'resolve y { DivideByZero { y = 4\nprint<Int>(4) } }\nprint<Int>(3)')
+            self.run_source('resolve div(1.0,0.0) { DivideByZero { print<Int>(2) } }\n'
+                            'resolve div(1.0,0.0) { DivideByZero { print<Int>(4) } }\nprint<Int>(3)')
         self.assertEqual(stream.getvalue(), '2\n4\n3\n')
         self.assertEqual([e.event_id for e in self.context.failure_history], [1, 2])
-        # Binding recovery changes status without deleting bridge history.
+        # Statement handling changes status without deleting bridge history.
         self.assertTrue(all(e.status is FailureStatus.RESOLVED
                             for e in self.context.failure_history))
 
@@ -101,17 +100,20 @@ class BuiltinBridgeTests(unittest.TestCase):
                 def observe(expr, env, syms, outer=None):
                     envs.append(env)
                     return original(expr, env, syms, outer)
-                with patch('ginger.eval.eval_expr', side_effect=observe):
+                with patch('ginger.eval.eval_expr', side_effect=observe), self.assertRaises(MissingValueError):
                     self.run_source(statement)
-                self.assertIsInstance(envs[0]['x'], evaluator.UninitializedBinding)
+                if '\n' in statement:
+                    self.assertEqual(envs[0]['x'].value, 7)
+                else:
+                    self.assertNotIn('x', envs[0])
         outer = Mock(return_value=0)
-        with patch.dict(BUILTINS, {'core.int.mul': outer}):
+        with patch.dict(BUILTINS, {'core.int.mul': outer}), self.assertRaises(MissingValueError):
             self.run_source(f'var y: Int = mul<Int>(add<Int>({INT_MAX},1),2)')
         outer.assert_not_called()
 
     def test_argument_failure_has_inner_origin_only(self):
         outer = Mock(return_value=0.0)
-        with patch.dict(BUILTINS, {'core.float.add': outer}):
+        with patch.dict(BUILTINS, {'core.float.add': outer}), self.assertRaises(MissingValueError):
             self.run_source('var x: Float = add<Float>(div(1.0,0.0),1.0)')
         outer.assert_not_called()
         self.assertEqual([e.origin for e in self.context.failure_history], ['core.float.div'])
@@ -127,7 +129,7 @@ class BuiltinBridgeTests(unittest.TestCase):
 
     def test_declared_custom_alias_records_failure(self):
         source = ('sig alias(Int,Int) -> Int { failure { IntegerOverflow } builtin core.int.add }\n'
-                  f'var x: Int = alias({INT_MAX},1)')
+                  f'alias({INT_MAX},1)')
         self.run_source(source)
         self.assertEqual([e.origin for e in self.context.failure_history], ['core.int.add'])
 
@@ -141,7 +143,7 @@ class BuiltinBridgeTests(unittest.TestCase):
                                  failures(FailureId.IntegerOverflow))
                 self.assertEqual(builtin_failure_contract(EMPTY_FAILURES, f'core.int.{name}',
                                                           direct_builtin=True), EMPTY_FAILURES)
-                self.run_source(f'var x: Int = {name}<Int>({args})')
+                self.run_source(f'{name}<Int>({args})')
                 self.assertEqual([e.failure_id for e in self.context.failure_history],
                                  [FailureId.IntegerOverflow])
 
@@ -167,7 +169,7 @@ class BuiltinBridgeTests(unittest.TestCase):
 
     def test_user_functions_have_child_frame_without_duplicate_registration(self):
         self.run_source('sig f() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
-                        'func f() { return div(1.0,0.0) }\nprint<Float>(f())')
+                        'func f() { div(1.0,0.0) return 0.0 }\nprint<Float>(f())')
         self.assertEqual(len(self.context.call_frames), 2)
         self.assertEqual(len(self.context.failure_history), 1)
         self.assertIsNone(self.context.get_call(1).parent_call_id)
