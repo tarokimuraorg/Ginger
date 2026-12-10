@@ -37,23 +37,7 @@ was not recorded; it does not promote merely related failures to causes.
 
 ### Missing values and fatal boundary violations
 
-An ordinary read of an uninitialized binding now propagates `NoValue` and
-does **not** raise `EvalError`. Query the incomplete-statement diagnostics
-or the individual failure event for the exact cause and observed route:
-
-```python
-from ginger.pipeline import run
-
-result = run("var x: Float = div(1.0, 0.0)\\nprint<Float>(x)")
-print(result.explain_incomplete(2))
-print(result.explain_failure(1))
-```
-
-The CLI does not fabricate a fatal error for this missing read. A genuine
-`FailureContractViolation` with an event ID is still reported as a fatal
-boundary error, including the causal explanation. `EvalError.causal_trace`
-remains optional diagnostic metadata for actual fatal errors that have such
-runtime evidence.
+A required value that is missing stops execution. Inspect `result.missing_value_error` for the use site and the cause, and `result.explain_failure(event_id)` for the original event. The CLI reports the fatal diagnostic without a Python traceback.
 
 `to_dot()` returns text for Graphviz; Graphviz is not installed or executed by
 Ginger. Paths are immutable snapshots of the same execution, with IDs local to
@@ -97,23 +81,7 @@ record the **failing expression's** position, not only the builtin
 implementation name. Source locations are reported with
 1-based line and column numbers and a short source-line excerpt.
 
-The graph includes `value_flow` nodes for the read of a binding that has no
-value. For an ordinary missing read, `binding_read` observes the original
-failure ID and the identifier's exact source position; `propagates_to` links
-it to the previous missing-value step. When the value is passed onward, the
-last step is linked to the incomplete statement by `reported_missing_at`.
-For example:
-
-```ginger
-var x: Float = div(1.0, 0.0)
-print<Float>(x)
-```
-
-The second statement completes without a printed value and records a missing
-value trace. `result.explain_incomplete(2)` shows both the original failure
-location and the identifier transit on line 2. The diagnostic-only `value_use`
-API remains available for explicitly recorded failed-value-use evidence, but
-ordinary missing reads no longer generate fatal `value_use` records.
+For `var x: Float = div(1.0, 0.0)`, the initializer consumes the failed result. The diagnostic identifies this use and the division that caused it. The environment contains no entry for x.
 
 Directly constructed ASTs or host-injected failures may lack source text or
 offsets; these are reported *without* fabricated line/column positions.
@@ -129,19 +97,7 @@ calculation. Each `ValueFlowStep` is linked to the same original failure
 event ID and to the exact preceding transit step, if any.
 
 - `builtin_result`: a failed builtin returned `NoValue`.
-- `skipped_builtin`: a builtin was not invoked because an argument had no
-  value. This does **not** claim the skipped builtin failed.
-- `argument` / `parameter` / `parameter_read`: a missing argument was
-  passed into a user function and read from that parameter.
-- `binding_read`: an ordinary uninitialized binding was read and propagated
-  its existing `NoValue` without inventing a new failure.
-- `return` / `function_result` / `call_result`: a failed return passed
-  across the function boundary and was received by its caller.
-- `force_argument` / `force_result`: a missing value affected a thunk
-  force operation.
-- `binding_write`: the destination binding could not receive a normal value.
-- `resolve_unhandled` / `resolve_failed`: a resolve expression did not
-  produce a replacement (including a handler whose own result is NoValue).
+A required argument stops the call before parameter binding. A required return stops the function before a missing value can reach its caller. A discarded expression can leave an unresolved event and continue.
 
 The resulting graph uses `starts_missing_flow` from the failure event to the
 first observed step, and `propagates_to` between steps. An incomplete statement
@@ -166,9 +122,7 @@ flow to recovery). Read `result.value_recoveries` or
 not imply that a side effect succeeded, that I/O was rolled back, or that the
 original failure never occurred.**
 
-The new optional `flow_id` on evaluator results and uninitialized bindings is
-**diagnostic metadata only**; the Ginger value and the existing `resolve`,
-contract-checking, and evaluation rules remain unchanged.
+A statement resolve that handles its direct failure marks that event resolved on normal handler completion. Its handler supplies no replacement, so this operation adds no ValueRecovery record.
 
 ## Inputs observed at the failing builtin (phase 5)
 
@@ -266,9 +220,7 @@ they are not guesses about the root bug inside the implementation.
 - The graph is *not* a complete instruction-by-instruction trace. Successful
   arithmetic operations and I/O effects are not represented unless existing
   runtime history explicitly records them.
-- A separate `MissingValueError` exception is not implemented. Ordinary
-  missing reads already propagate `NoValue`, and the graph uses incomplete
-  statements and direct cause IDs to explain the observed execution.
+- MissingValueError references the existing failure event when its ID is available.
 
 Future versions can record handler invocation IDs, side-effect outcomes, and
 additional data-dependency edges without assigning failures to variable values

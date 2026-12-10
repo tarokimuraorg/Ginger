@@ -51,3 +51,53 @@
 ## 関数内の resolve と代替値
 
 旧 NoValue のテストで使った「値欠如の仮引数からの最終書き込みが成功するか」という証明は、仮引数への束縛前に実行が止まるため不要になった。コピー、identity、Thunk のスナップショットから代替値を返せる経路と、それぞれで失敗した実引数が callee に届かない経路を同じ入力表で検証する。local resolve の旧 latest-write 選択については、独立イベントを扱う AssignmentRecoveryTests と、同名の local を含む複数 call の所有権・部分 handler・generic の条件付き契約を扱う LocalResolveTests に分けた。
+
+## 変更ファイル一覧
+
+`4cf3a9f` からの差分（45 ファイル）。
+
+- `README.md`
+- `docs/execution_causal_graph.md`
+- `docs/missing_value_test_migration.md`
+- `ginger/eval.py`
+- `ginger/scripts/Scene_4.ginger`
+- `ginger/scripts/Scene_5.ginger`
+- `ginger/scripts/Scene_6.ginger`
+- `ginger/typecheck.py`
+- `tests/test_builtin_bridge.py`
+- `tests/test_builtin_value_contract.py`
+- `tests/test_call_frames.py`
+- `tests/test_call_inference.py`
+- `tests/test_comparison_api.py`
+- `tests/test_conditional_failures.py`
+- `tests/test_consumer_value_contract.py`
+- `tests/test_contract_violation.py`
+- `tests/test_enumeration_blocks.py`
+- `tests/test_execution_causal_graph.py`
+- `tests/test_execution_result.py`
+- `tests/test_failed_argument_recovery.py`
+- `tests/test_failed_reassignment.py`
+- `tests/test_failure_contract.py`
+- `tests/test_failureset.py`
+- `tests/test_float_finite.py`
+- `tests/test_float_underflow.py`
+- `tests/test_function_locals.py`
+- `tests/test_general_unary_minus.py`
+- `tests/test_generic_failureset.py`
+- `tests/test_generic_sigtype.py`
+- `tests/test_integer_overflow.py`
+- `tests/test_local_resolve.py`
+- `tests/test_missing_value_error.py`
+- `tests/test_nested_resolve_contract.py`
+- `tests/test_resolve.py`
+- `tests/test_resolve_expression.py`
+- `tests/test_resolve_novalue.py`
+- `tests/test_resolve_statement_scope.py`
+- `tests/test_return_force_runtime.py`
+- `tests/test_statement_continuation.py`
+- `tests/test_string_add.py`
+- `tests/test_thunk_contract.py`
+- `tests/test_thunk_syntax.py`
+- `tests/test_thunk_value_contract.py`
+- `tests/test_unary_minus.py`
+- `tests/test_uninitialized_reads.py`
