@@ -75,9 +75,8 @@ class ResolveHandler:
 
 @dataclass(frozen=True)
 class ResolveStmt:
-    target: str
+    expr: "Expr"
     handlers: List[ResolveHandler]
-    declarations: List[VarDecl] = field(default_factory=list)
     source_pos: int | None = field(default=None, compare=False)
 
 @dataclass(frozen=True)

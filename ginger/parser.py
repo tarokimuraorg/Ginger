@@ -560,15 +560,12 @@ class Parser:
 
     def parse_resolve(self) -> ResolveStmt:
         start = self.eat("KW", "resolve").pos
-        target = self.eat("IDENT").text
+        target = self.parse_expr()
+        if isinstance(target, IdentExpr):
+            raise SyntaxError("binding resolve is no longer supported")
         self.skip_newlines()
         self.eat("SYM", "{")
-        self.skip_newlines()
-        declarations = []
-        while self.match("KW", "let") or self.match("KW", "var"):
-            declarations.append(self.parse_let_var_decl(mutable=self.match("KW", "var")))
-            self.skip_newlines()
-        return ResolveStmt(target, self.parse_resolve_handlers(False), declarations, source_pos=start)
+        return ResolveStmt(target, self.parse_resolve_handlers(False), source_pos=start)
 
     def parse_resolve_handlers(self, expression: bool):
         handlers: List[ResolveHandler] = []

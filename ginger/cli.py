@@ -14,6 +14,10 @@ def report_result(result) -> int:
             file=sys.stderr,
         )
 
+    if result.missing_value_error is not None:
+        print(result.missing_value_error, file=sys.stderr)
+        return 1
+
     if result.contract_violation is not None:
         print(result.contract_violation, file=sys.stderr)
         event_id = result.contract_violation.event_id
