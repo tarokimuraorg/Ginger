@@ -495,6 +495,27 @@ def analyze_local_statements(statements, env, syms, check=None, *, preserve_occu
                 check(ExprStmt(st.expr), env)
             contract = symbolic_effect_expr(st.expr, env, syms)
             handled = resolve_failure_ids(st, contract.potential_failures())
+            for handler in st.handlers:
+                def check_child(child, local):
+                    if isinstance(child, AssignStmt) and child.name in env:
+                        raise TypecheckError(f"cannot assign to outer binding '{child.name}' in resolve handler")
+                    check(child, local)
+                local = env.copy()
+                handler_effect = analyze_local_statements(
+                    handler.body.stmts, local, syms, check_child if check else None,
+                    diagnostics=diagnostics, preserve_occurrences=preserve_occurrences)
+                effects.append(handler_effect)
+                # A missing required value aborts the handler before resolution.
+                # A discarded builtin result alone cannot abort its handler.
+                for child in handler.body.stmts:
+                    if isinstance(child, ExprStmt) and isinstance(child.expr, CallExpr):
+                        call = child.expr
+                        if call.callee not in syms.funcs and call.callee not in {"thunk", "force"}:
+                            if not any(effect_expr(arg.expr, local, syms) for arg in call.args):
+                                continue
+                    if effect_expr(child.expr, local, syms) or isinstance(child, ResolveStmt):
+                        handled.discard(FailureId(handler.failure_name))
+                        break
             # A strict builtin produces at most one direct failure. Effects of
             # evaluating its arguments remain independently observable.
             if (isinstance(st.expr, CallExpr) and st.expr.callee not in syms.funcs
@@ -503,14 +524,6 @@ def analyze_local_statements(statements, env, syms, check=None, *, preserve_occu
                     FailureContract(contract.unconditional - handled, frozenset(
                         c for c in contract.conditional if c.failure_id not in handled)),
                     *(symbolic_effect_expr(a.expr, env, syms) for a in st.expr.args))
-            for handler in st.handlers:
-                def check_child(child, local):
-                    if isinstance(child, AssignStmt) and child.name in env:
-                        raise TypecheckError(f"cannot assign to outer binding '{child.name}' in resolve handler")
-                    check(child, local)
-                effects.append(analyze_local_statements(
-                    handler.body.stmts, env.copy(), syms, check_child if check else None,
-                    diagnostics=diagnostics, preserve_occurrences=preserve_occurrences))
         else:
             if check:
                 check(st, env)

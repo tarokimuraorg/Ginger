@@ -99,3 +99,9 @@ class MissingValueTests(unittest.TestCase):
                                    "resolve f() { IntegerOverflow { print<Int>(0) } }")
         self.assertEqual(out, "")
         self.assertEqual(len(result.unresolved_events), 1)
+
+    def test_handler_required_value_retains_original_contract(self):
+        handler = "IntegerOverflow { let value: Float = div(1.0,0.0) }"
+        sig = "sig f() -> Unit { failure { DivideByZero, FloatOverflow, FloatUnderflow } }"
+        with self.assertRaisesRegex(TypecheckError, "undeclared failures: IntegerOverflow"):
+            self.execute(f"{sig} func f() {{ resolve {OVERFLOW} {{ {handler} }} }}")
