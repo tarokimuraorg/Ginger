@@ -47,3 +47,7 @@
 ## 書き込み履歴と handler のスコープ
 
 旧 LatestWriteTests の最後の書き込み選択、後続 resolve による再試行、成功代入による回復資格の消去、複数 handler による同じ書き込みの順次処理は、binding に失敗値を保存しないため到達しない。AssignmentRecoveryTests は旧値の保存、再評価した別イベント、同一 ID の種類を持つイベントの区別、呼び出しフレームごとの所有権、force の再評価を検証する。ResolveTests は直接の原因、引数が先に停止する場合、handler 中と終了後の因果関係、部分的な警告、値の widening、fatal なホストエラーの区別を担当する。旧構文の共通宣言領域は廃止し、ResolveStatementScopeTests で各 handler 内の宣言と外側の binding の可視性を検証する。
+
+## 関数内の resolve と代替値
+
+旧 NoValue のテストで使った「値欠如の仮引数からの最終書き込みが成功するか」という証明は、仮引数への束縛前に実行が止まるため不要になった。コピー、identity、Thunk のスナップショットから代替値を返せる経路と、それぞれで失敗した実引数が callee に届かない経路を同じ入力表で検証する。local resolve の旧 latest-write 選択については、独立イベントを扱う AssignmentRecoveryTests と、同名の local を含む複数 call の所有権・部分 handler・generic の条件付き契約を扱う LocalResolveTests に分けた。
