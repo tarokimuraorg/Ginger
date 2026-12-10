@@ -176,9 +176,8 @@ class BuiltinValueContractTests(unittest.TestCase):
                 with patch.dict(BUILTINS, {'test.value': lambda: True, 'core.int.print': later,
                                            'core.float.add': later}), patch(
                         'ginger.eval.widen_value', wraps=evaluator.widen_value) as widen:
-                    recovery = ('' if statement.startswith('var x: Int = 7') else
-                                '\nresolve x { IOErr { print<Int>(2) } }')
-                    result = self.evaluate(source + statement + recovery + '\nprint<Int>(3)')
+                    protected = statement.replace('f()', 'resolve f() { IOErr { print<Int>(2) return 0 } }')
+                    result = self.evaluate(source + protected + '\nprint<Int>(3)')
                 later.assert_not_called()
                 self.assertFalse(any(call.args[0] is True for call in widen.call_args_list))
                 self.assertIsNotNone(result.value_contract_violation)
@@ -194,7 +193,7 @@ class BuiltinValueContractTests(unittest.TestCase):
     def test_fatal_skips_pending_failure_propagation_and_restores_scope(self):
         source = ('sig bad() -> Int { builtin test.value }\n'
                   'sig f() -> Int { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
-                  'func f() { var y: Float = div(1.0,0.0)\nreturn bad() }\n'
+                  'func f() { div(1.0,0.0)\nreturn bad() }\n'
                   'var x: Int = f()')
         context = RuntimeContext()
         with patch.dict(BUILTINS, {'test.value': lambda: True}):

@@ -64,8 +64,9 @@ class FloatUnderflowTests(unittest.TestCase):
                     self.assertEqual(result.failure_history, ())
                     self.assertIsNone(result.value_contract_violation)
                     continue
-                self.assertIsInstance(result.environment['x'], evaluator.UninitializedBinding)
-                self.assertEqual(stdout, '7\n')
+                self.assertNotIn('x', result.environment)
+                self.assertEqual(result.missing_value_error.cause_event_id, 1)
+                self.assertEqual(stdout, '')
                 event, = result.failure_history
                 self.assertEqual(event.failure_id, FailureId.FloatUnderflow)
                 self.assertEqual(event.status, FailureStatus.UNRESOLVED)
@@ -82,8 +83,8 @@ class FloatUnderflowTests(unittest.TestCase):
             self.assertEqual(result.failure_history, ())
 
     def test_failed_write_explicit_recovery_preserves_history(self):
-        result, _, out = self.execute('var x: Float = 9.0\nx = mul<Float>(5e-324,0.5)\n'
-            'resolve x { FloatUnderflow { x = 0.0 } }\nprint<Float>(x)')
+        result, _, out = self.execute('var x: Float = 9.0\nx = resolve mul<Float>(5e-324,0.5) '
+            '{ FloatUnderflow { return 0.0 } }\nprint<Float>(x)')
         self.assertEqual(out, '0.0\n')
         self.assertEqual(result.failure_history[0].status, FailureStatus.RESOLVED)
         self.assertEqual(result.unresolved_events, ())
@@ -93,14 +94,12 @@ class FloatUnderflowTests(unittest.TestCase):
                   'failure { IntegerOverflow when U in BoundedArithmetic } '
                   'failure { FloatOverflow when U in FiniteArithmetic } '
                   'failure { FloatUnderflow when U in FiniteArithmetic } }\n'
-                  'func inner(a: U,b: U) { return mul<U>(a,b) }\n'
-                  'sig safe<T>(T,T) -> T { require T guarantees Multipliable failure { Never } }\n'
-                  'func safe(a: T,b: T) { var x: T = inner<T>(a,b)\n'
-                  'resolve x { IntegerOverflow { x = a } FloatOverflow { x = a } '
-                  'FloatUnderflow { x = a } }\nreturn x }\n'
+                  'func inner(a: U,b: U) { return resolve mul<U>(a,b) { FloatUnderflow { return a } } }\n'
+                  'sig safe<T>(T,T) -> T { require T guarantees Multipliable failure { IntegerOverflow when T in BoundedArithmetic, FloatOverflow when T in FiniteArithmetic, FloatUnderflow when T in FiniteArithmetic } }\n'
+                  'func safe(a: T,b: T) { return inner<T>(a,b) }\n'
                   'print<Float>(safe<Float>(1e-307,1e-307))')
         result, diagnostics, out = self.execute(source)
-        self.assertEqual(diagnostics.items, [])
+        self.assertEqual([d.message for d in diagnostics], ['unhandled failures: FloatOverflow, FloatUnderflow'])
         self.assertEqual(out, '1e-307\n')
         self.assertEqual(result.failure_history[0].status, FailureStatus.RESOLVED)
         self.assertIsNone(result.contract_violation)
@@ -120,9 +119,8 @@ class FloatUnderflowTests(unittest.TestCase):
             with self.subTest(source=source), self.assertRaisesRegex(TypecheckError, 'FloatUnderflow|contract|cannot resolve'):
                 checked(source)
 
-        result, _, _ = self.execute('var x: Float = neg<Float>(1.0)\nresolve x { FloatUnderflow { x = 0.0 } }')
-        self.assertEqual(result.environment['x'].value, -1.0)
-        self.assertEqual(result.failure_history, ())
+        with self.assertRaisesRegex(TypecheckError, 'no declared or inferred'):
+            checked('resolve neg<Float>(1.0) { FloatUnderflow {} }')
 
     def test_direct_builtin_alias_runtime_contract(self):
         for declared in ['', 'failure { FloatUnderflow }']:
@@ -138,14 +136,15 @@ class FloatUnderflowTests(unittest.TestCase):
     def test_repeated_force_records_distinct_underflows(self):
         result, _, out = self.execute(
             'sigtype DeferredFloatArithmetic() -> Float { failure { FloatOverflow, FloatUnderflow } }\nvar t: Thunk<DeferredFloatArithmetic> = thunk(mul<Float>(5e-324,0.5))\n'
-            'var x: Float = force(t)\nresolve x { FloatUnderflow { x = 0.0 } }\n'
+            'var x: Float = resolve force(t) { FloatUnderflow { return 0.0 } }\n'
             'print<Float>(x)\nvar y: Float = force(t)')
         self.assertEqual(out, '0.0\n')
         self.assertEqual([e.failure_id for e in result.failure_history], [FailureId.FloatUnderflow] * 2)
         self.assertEqual([e.status for e in result.failure_history],
                          [FailureStatus.RESOLVED, FailureStatus.UNRESOLVED])
         self.assertNotEqual(result.failure_history[0].event_id, result.failure_history[1].event_id)
-        self.assertIsInstance(result.environment['y'], evaluator.UninitializedBinding)
+        self.assertNotIn('y', result.environment)
+        self.assertEqual(result.missing_value_error.cause_event_id, 2)
 
     def test_custom_builtin_subnormal_reaches_consumers(self):
         for payload in [5e-324, -5e-324]:
@@ -194,10 +193,10 @@ class FloatUnderflowTests(unittest.TestCase):
             for frame in result.call_frames.values():
                 if frame.function_name == 'f':
                     self.assertEqual(frame.declared_failure_contract, frozenset({FailureId.FloatOverflow}))
-            with self.assertRaisesRegex(TypecheckError, 'cannot resolve'):
-                checked(f'var x: Float = {op}<Float>(5e-324,5e-324)\nresolve x {{ FloatUnderflow {{ x = 0.0 }} }}')
-            result, _, out = self.execute(f'var x: Float = {op}<Float>(mul<Float>(5e-324,0.5),0.0)\n'
-                'resolve x { FloatUnderflow { x = 0.0 } }\nprint<Float>(x)')
+            with self.assertRaisesRegex(TypecheckError, 'no declared or inferred'):
+                checked(f'resolve {op}<Float>(5e-324,5e-324) {{ FloatUnderflow {{ print<Int>(0) }} }}')
+            result, _, out = self.execute(f'var x: Float = {op}<Float>(resolve mul<Float>(5e-324,0.5) {{ FloatUnderflow {{ return 0.0 }} }},0.0)\n'
+                'print<Float>(x)')
             self.assertEqual(out, '0.0\n')
             self.assertEqual(len(result.failure_history), 1)
             self.assertEqual(result.failure_history[0].status, FailureStatus.RESOLVED)

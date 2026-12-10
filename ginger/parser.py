@@ -76,7 +76,7 @@ class Parser:
 
     def reject_removed_syntax(self) -> None:
         if self.match("KW", "try") or self.match("KW", "catch"):
-            raise SyntaxError("try/catch has been removed; use resolve <binding>")
+            raise SyntaxError("try/catch has been removed; use resolve <expression>")
     
     # ---- program ----
 
@@ -558,17 +558,18 @@ class Parser:
         expr = self.parse_expr()
         return AssignStmt(name=name, expr=expr, source_pos=start)
 
-    def parse_resolve(self) -> ResolveStmt:
-        start = self.eat("KW", "resolve").pos
-        target = self.eat("IDENT").text
+    def parse_resolve_target(self) -> Expr:
+        target = self.parse_expr()
+        if isinstance(target, IdentExpr):
+            raise SyntaxError("binding resolve is no longer supported")
         self.skip_newlines()
         self.eat("SYM", "{")
-        self.skip_newlines()
-        declarations = []
-        while self.match("KW", "let") or self.match("KW", "var"):
-            declarations.append(self.parse_let_var_decl(mutable=self.match("KW", "var")))
-            self.skip_newlines()
-        return ResolveStmt(target, self.parse_resolve_handlers(False), declarations, source_pos=start)
+        return target
+
+    def parse_resolve(self) -> ResolveStmt:
+        start = self.eat("KW", "resolve").pos
+        target = self.parse_resolve_target()
+        return ResolveStmt(target, self.parse_resolve_handlers(False), source_pos=start)
 
     def parse_resolve_handlers(self, expression: bool):
         handlers: List[ResolveHandler] = []
@@ -668,9 +669,7 @@ class Parser:
         
         if self.match("KW", "resolve"):
             start = self.eat("KW", "resolve").pos
-            expr = self.parse_expr()
-            self.skip_newlines()
-            self.eat("SYM", "{")
+            expr = self.parse_resolve_target()
             return ResolveExpr(expr, self.parse_resolve_handlers(True), source_pos=start)
 
         # Prefix minus binds to one operand, tighter than every infix operator.

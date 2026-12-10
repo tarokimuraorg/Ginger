@@ -14,3 +14,12 @@ class EvalError(Exception):
 
     def __str__(self) -> str:
         return self.message
+
+class MissingValueError(EvalError):
+    def __init__(self, event, use_pos):
+        self.cause_event_id = event.event_id
+        self.cause_pos = event.source_pos
+        self.use_pos = use_pos
+        super().__init__(
+            f"MissingValueError at {use_pos}: {event.failure_id.value} "
+            f"(event #{event.event_id} at {event.source_pos})")

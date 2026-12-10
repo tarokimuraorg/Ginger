@@ -152,9 +152,8 @@ class ThunkValueContractTests(unittest.TestCase):
         for statement in ['var x: Float = force(make())', 'var x: Float = 7.0\nx = force(make())',
                           'var x: Float = add<Float>(force(make()), 1.0)']:
             later = Mock()
-            source = self.source(contract='FloatOverflow', tail=statement)
-            if '= 7.0' not in statement:
-                source += '\nresolve x { FloatOverflow { x = 0.0 } }'
+            protected = statement.replace('force(make())', 'resolve force(make()) { FloatOverflow { return 0.0 } }')
+            source = self.source(contract='FloatOverflow', tail=protected)
             source += '\nprint<Int>(3)'
             with patch.dict(BUILTINS, {'core.int.print': later, 'core.float.add': later}):
                 result = self.run_source(source, self.thunk(float('nan')))

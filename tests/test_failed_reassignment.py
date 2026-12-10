@@ -4,7 +4,7 @@ from contextlib import redirect_stdout
 from unittest.mock import patch
 
 import ginger.eval as evaluator
-from ginger.errors import TypecheckError
+from ginger.errors import MissingValueError, TypecheckError
 from ginger.runtime.context import RuntimeContext
 from ginger.runtime.failures import FailureStatus
 from test_failure_contract import checked, recorded
@@ -12,57 +12,42 @@ from test_failure_contract import checked, recorded
 
 class FailedReassignmentTests(unittest.TestCase):
     def test_read_and_read_modify_write_propagate_without_new_event(self):
-        for read in ('print<Float>(x)', 'x = add<Float>(x,1.0)',
-                     'resolve x { DivideByZero { x = add<Float>(x,1.0) } }'):
+        for read in ('print<Float>(x)', 'x = add<Float>(x,1.0)'):
             with self.subTest(read=read):
-                context, env, stream = RuntimeContext(), {}, io.StringIO()
-                with redirect_stdout(stream):
-                    evaluator._eval_program_with_context(checked(
-                        'var x: Float = 5.0\nx = div(1.0,0.0)\nprint<Int>(3)\n' +
-                        read + '\nprint<Int>(999)')[0], context, env)
-                self.assertEqual(stream.getvalue(), '3\n999\n')
+                env, context = {}, RuntimeContext()
+                with self.assertRaises(MissingValueError) as error:
+                    evaluator._eval_program_with_context(checked('var x: Float = 5.0 x = div(1.0,0.0) ' + read)[0], context, env)
+                self.assertEqual(env['x'].value, 5.0)
                 event, = context.failure_history
-                self.assertEqual(env['x'].related_event_ids, (event.event_id,))
-                self.assertEqual(env['x'].cause_event_id, event.event_id)
-                self.assertEqual(context.next_event_id, event.event_id + 1)
-                self.assertEqual(event.status, FailureStatus.UNRESOLVED)
+                self.assertEqual(event.event_id, error.exception.cause_event_id)
                 self.assertEqual(context.incomplete_statements[0].related_event_ids, (event.event_id,))
 
     def test_initialization_and_reassignment_recover_identically(self):
         for prefix in ('var x: Float = ', 'var x: Float = 5.0\nx = '):
             with self.subTest(prefix=prefix):
                 env, context, stdout = recorded(checked(prefix +
-                    'div(1.0,0.0)\nprint<Int>(3)\nx = 8.0\nprint<Float>(x)')[0])
+                    'resolve div(1.0,0.0) { DivideByZero { return 8.0 } }\nprint<Int>(3)\nprint<Float>(x)')[0])
                 self.assertEqual(stdout, '3\n8.0\n')
                 self.assertEqual(env['x'].value, 8.0)
                 event, = context.failure_history
-                self.assertEqual(event.status, FailureStatus.UNRESOLVED)
-                self.assertEqual(context.unresolved_pending(1), (event.event_id,))
+                self.assertEqual(event.status, FailureStatus.RESOLVED)
+                self.assertEqual(context.unresolved_pending(1), ())
 
     def test_local_read_propagates_or_recovers(self):
         for recover in (False, True):
-            with self.subTest(recover=recover):
-                context, env, stream, locals_seen = RuntimeContext(), {}, io.StringIO(), []
-                original = evaluator.eval_block
-
-                def observe(block, env, syms, outer=None):
-                    locals_seen.append(env)
-                    return original(block, env, syms, outer)
-
-                program = checked(
-                    'sig local() -> Int { failure { IntegerOverflow } }\n'
-                    'func local() { var y: Int = 7\ny = add<Int>(9007199254740991,1)\n' +
-                    ('y = 8\n' if recover else '') + 'return y }\nprint<Int>(local())')[0]
-                with redirect_stdout(stream), patch('ginger.eval.eval_block', side_effect=observe):
-                    evaluator._eval_program_with_context(program, context, env)
-                self.assertEqual(stream.getvalue(), '8\n' if recover else '')
-                event, = context.failure_history
-                self.assertEqual(event.status, FailureStatus.UNRESOLVED)
-                self.assertEqual(event.call_id, 2)
-                if recover:
-                    self.assertEqual(locals_seen[0]['y'].value, 8)
-                else:
-                    self.assertEqual(locals_seen[0]['y'].related_event_ids, (event.event_id,))
+            rhs = 'add<Int>(9007199254740991,1)'
+            if recover:
+                rhs = 'resolve ' + rhs + ' { IntegerOverflow { return 8 } }'
+            result = evaluator.eval_program(checked('sig local() -> Int { failure { IntegerOverflow } } '
+                'func local() { var y: Int = 7 y = ' + rhs + ' return y } var z: Int = local()')[0])
+            event, = result.failure_history
+            self.assertEqual(event.call_id, 2)
+            if recover:
+                self.assertEqual(result.environment['z'].value, 8)
+                self.assertEqual(event.status, FailureStatus.RESOLVED)
+            else:
+                self.assertNotIn('z', result.environment)
+                self.assertEqual(result.missing_value_error.cause_event_id, event.event_id)
 
     def test_successful_assignment_and_let_restriction(self):
         env, context, stdout = recorded(checked(

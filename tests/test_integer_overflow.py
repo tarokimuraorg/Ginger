@@ -44,11 +44,11 @@ class IntegerOverflowTests(unittest.TestCase):
                  ('mul', INT_MAX, -2), ('mul', INT_MIN, -2)]
         for op, a, b in cases:
             with self.subTest(op=op, a=a, b=b):
-                source = f'var a: Int = {literal(a)}\nvar b: Int = {literal(b)}\nvar y: Int = {op}<Int>(a,b)\nprint<Int>(999)'
+                source = f'var a: Int = {literal(a)}\nvar b: Int = {literal(b)}\n{op}<Int>(a,b)\nprint<Int>(999)'
                 program, diags = checked(source)
                 self.assertEqual([d.message for d in diags], ['unhandled failures: IntegerOverflow'])
                 env, context, stdout = recorded(program)
-                self.assertIsInstance(env['y'], UninitializedBinding)
+                self.assertNotIn('y', env)
                 self.assertEqual(stdout, '999\n')
                 self.assertEqual(context.failure_history[0].failure_id, FailureId.IntegerOverflow)
                 with self.assertRaises(RaisedFailure) as raised:
@@ -105,16 +105,15 @@ class IntegerOverflowTests(unittest.TestCase):
         checked('sig f(Int) -> Int { failure { IntegerOverflow } }\nfunc f(x: Int) { return x }')
 
     def test_resolve_and_unhandled_propagation(self):
-        prefix = INT_IDENTITY + 'sig f(Int) -> Int { failure { IntegerOverflow } }\nfunc f(x: Int) { return keepInt(add<Int>(x,1)) }\n'
-        program, diags = checked(prefix + f'var x: Int = f({INT_MAX})\n'
-                                 'resolve x { IntegerOverflow { x = 0\nprint<Int>(7) } }')
-        self.assertEqual(diags.items, [])
+        prefix = INT_IDENTITY + 'sig f(Int) -> Int { failure { IntegerOverflow } } '
+        risky = prefix + 'func f(x: Int) { return keepInt(add<Int>(x,1)) } '
+        protected = prefix + 'func f(x: Int) { return keepInt(resolve add<Int>(x,1) { IntegerOverflow { return 7 } }) } '
+        program, diags = checked(protected + f'print<Int>(f({INT_MAX}))')
+        self.assertEqual([d.message for d in diags], ['unhandled failures: IntegerOverflow'])
         self.assertEqual(output(program), '7\n')
-        program, _ = checked(prefix + f'print<Int>(f({INT_MAX}))')
-        _, context, out = recorded(program)
-        self.assertEqual(out, '')
-        self.assertEqual(context.unresolved_pending(1), (1,))
-        self.assertEqual(context.next_event_id, 2)
+        result = eval_program(checked(risky + f'print<Int>(f({INT_MAX}))')[0])
+        self.assertEqual(result.missing_value_error.cause_event_id, 1)
+        self.assertEqual(len(result.unresolved_events), 1)
 
     def test_float_runtime_effect_and_resolve_eligibility(self):
         for op, result in [('add', 3.0), ('sub', -1.0), ('mul', 2.0)]:
@@ -122,12 +121,12 @@ class IntegerOverflowTests(unittest.TestCase):
             program, diags = checked(source + 'var x: Float = f(1.0)')
             self.assertEqual([d.message for d in diags], ['unhandled failures: FloatOverflow, FloatUnderflow'])
             self.assertEqual(eval_program(program).environment['x'].value, result)
-            with self.assertRaisesRegex(TypecheckError, 'latest write.*no declared or inferred'):
-                checked(source + 'var result: Float = f(1.0)\n'
-                        'resolve result { IntegerOverflow { result = 0 } }')
-        program, _ = checked('var x: Float = mul<Float>(' + format(1e308, '.1f') + ',2.0)\nprint<Int>(7)')
+            with self.assertRaisesRegex(TypecheckError, 'no declared or inferred'):
+                checked(source + 'resolve f(1.0) '
+                        '{ IntegerOverflow { print<Int>(0) } }')
+        program, _ = checked('mul<Float>(' + format(1e308, '.1f') + ',2.0)\nprint<Int>(7)')
         env, context, stdout = recorded(program)
-        self.assertIsInstance(env['x'], UninitializedBinding)
+        self.assertNotIn('x', env)
         self.assertEqual(stdout, '7\n')
         self.assertEqual([e.failure_id for e in context.failure_history], [FailureId.FloatOverflow])
         self.assertEqual(context.failure_history[0].status.value, 'unresolved')
@@ -140,9 +139,9 @@ class IntegerOverflowTests(unittest.TestCase):
         self.assertEqual(bindings['t'].ty.latent_failures, OVERFLOW)
         self.assertEqual(effect_expr(program.items[-1].expr, bindings, syms), EMPTY_FAILURES)
         self.assertEqual(output(program), '')
-        program, diags = checked(prefix + 'var x: Int = force(t)\n'
-                                 'resolve x { IntegerOverflow { x = 0\nprint<Int>(9) } }')
-        self.assertEqual(diags.items, [])
+        program, diags = checked(prefix + 'var x: Int = resolve force(t) '
+                                 '{ IntegerOverflow { return 9 } } print<Int>(x)')
+        self.assertEqual([d.message for d in diags], ['unhandled failures: IntegerOverflow'])
         self.assertEqual(output(program), '9\n')
         _, diags = checked(prefix + 'var x: Int = force(t)')
         self.assertEqual([d.message for d in diags], ['unhandled failures: IntegerOverflow'])
@@ -161,9 +160,8 @@ class IntegerOverflowTests(unittest.TestCase):
         for typ in ['Int64', 'Float']:
             program, _ = checked(prefix + f'var x: {typ} = f({INT_MAX})')
             result = eval_program(program)
-            self.assertIsInstance(result.environment['x'], UninitializedBinding)
-            self.assertEqual(result.environment['x'].cause_event_id, 1)
-            self.assertEqual(result.environment['x'].typ, TypeRef(typ))
+            self.assertNotIn('x', result.environment)
+            self.assertEqual(result.missing_value_error.cause_event_id, 1)
             self.assertEqual(len(result.unresolved_events), 1)
             self.assertIsNone(result.contract_violation)
 
@@ -191,14 +189,13 @@ class IntegerOverflowTests(unittest.TestCase):
         identity = 'sig identity(Float) -> Float {}\nfunc identity(x: Float) { return x }\n'
         for op in ['add', 'sub', 'mul']:
             with self.subTest(op=op), self.assertRaisesRegex(
-                    TypecheckError, 'latest write.*no declared or inferred'):
-                checked(identity + f'var x: Float = identity({op}<Float>(1.0,2.0))\n'
-                        'resolve x { IntegerOverflow { x = 0 } }')
+                    TypecheckError, 'no declared or inferred'):
+                checked(identity + f'resolve identity({op}<Float>(1.0,2.0)) '
+                        '{ IntegerOverflow { print<Int>(0) } }')
         prefix = f'sigtype CheckedInt() -> Int {{ failure {{ IntegerOverflow }} }}\nvar t: Thunk<CheckedInt> = thunk(add<Int>({INT_MAX},1))\n'
         program, diags = checked(identity + prefix +
-                                 'var x: Float = identity(add<Float>(toFloat(force(t)),2.0))\n'
-                                 'resolve x { IntegerOverflow { x = 0\nprint<Int>(8) } }')
-        self.assertEqual([d.message for d in diags], ['unhandled failures: FloatOverflow'])
+                                 'var x: Float = identity(add<Float>(toFloat(resolve force(t) { IntegerOverflow { print<Int>(8) return 0 } }),2.0))')
+        self.assertEqual([d.message for d in diags], ['unhandled failures: FloatOverflow, IntegerOverflow'])
         self.assertEqual(output(program), '8\n')
 
     def test_failed_initialization_and_assignment_do_not_store_result(self):
@@ -216,7 +213,10 @@ class IntegerOverflowTests(unittest.TestCase):
                 eval_program(program)
             env = environments[0]
             self.assertEqual(env['x'].value, INT_MAX)
-            self.assertIsInstance(env['y'], UninitializedBinding)
+            if statement.startswith('y ='):
+                self.assertEqual(env['y'].value, 7)
+            else:
+                self.assertNotIn('y', env)
 
     def test_direct_builtin_alias_still_needs_its_own_failure_declaration(self):
         source = ('sig alias(Int,Int) -> Int { builtin core.int.add }\n'

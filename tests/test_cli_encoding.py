@@ -30,6 +30,18 @@ class CliEncodingTests(unittest.TestCase):
             result.stderr,
         )
 
+    def test_invalid_resolve_reports_source_diagnostic(self):
+        for source, diagnostic in (
+            ("var x: Int = 1\nresolve x {}", "binding resolve"),
+            ("resolve 1 { DivideByZero {} }", "target expression"),
+        ):
+            with self.subTest(source=source):
+                self.path.write_text(source, encoding="utf-8")
+                result = self.run_cli()
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(len(result.stderr.splitlines()), 1)
+                self.assertIn(diagnostic, result.stderr)
+
     def test_surrogate_bytes(self):
         self.assert_decode_error(b'var x: String = "', b'\xed\xa0\x80"')
 

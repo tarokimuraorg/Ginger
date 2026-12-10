@@ -170,7 +170,7 @@ var b: Int = force(a)
 
 1. `parse`: 字句解析・構文解析を行い、AST（構文木）を生成します。
 2. `lower`: 中置演算子式を `add`・`sub`・`mul`・`div`、単項マイナスを `neg` の呼び出しへ変換します。
-3. `typecheck`: 標準 JSON catalog とソースの宣言を基に、型・宣言の対応・制約、通常ユーザー関数の failure 上限契約、binding の latest write に基づく resolve 資格を検査し、後続 resolve を反映したトップレベルの未処理 failure を警告します。builtin の実装契約には後述の検証境界があります。
+3. `typecheck`: 標準 JSON catalog とソースの宣言を基に、型・宣言の対応・制約、通常ユーザー関数の failure 上限契約、対象式の failure 契約に基づく resolve 資格を検査し、handler の効果を反映したトップレベルの未処理 failure を警告します。builtin の実装契約には後述の検証境界があります。
 4. `eval`: ユーザー定義関数や Python の builtin 実装で評価します。
 
 `compile(src)` は型検査済み AST を返し、`execute(prog)` が評価します。`run(src)` は両方を実行します。型検査の通過だけで、未完成部分を含むすべての実行時契約が保証されるわけではありません。
@@ -190,7 +190,7 @@ var b: Int = force(a)
 | `register` | TypeGroupへの所属型の追加（演算能力は追加しない） |
 | `typegroup` | concrete type identity の集合と `require T in Group` による所属検査 |
 | `failureset` | 発生可能なfailureの集合（型引数・条件付きfailureに対応） |
-| `failure` / `resolve` | 無条件・guarantee 条件付きの failure 上限契約、latest write の具体的 failure 集合に基づく資格検査、未処理警告。resolve はトップレベルと関数 local の var に対応 |
+| `failure` / `resolve` | 無条件・guarantee 条件付きの failure 上限契約、対象式に基づく handler の資格検査、未処理警告 |
 | `Thunk` / `thunk` / `force` | 式の遅延評価と強制評価 |
 | 標準 JSON catalog | 数値演算・変換・比較・出力・遅延評価の宣言を自動注入 |
 
@@ -241,14 +241,14 @@ Float の正常値は exact Python float の有限値です。正負の非正規
 
 mul は両入力が非ゼロで結果がゼロ、div は分子・分母が非ゼロで結果がゼロの場合に Underflow を検出します。ゼロの乗算とゼロ分子の除算は正常で、div は除数が ±0.0 なら DivideByZero を優先します。有限 binary64 は最小正非正規化数の整数倍なので、add / sub の正確な非ゼロ結果はゼロに丸められません。add / sub / neg に Underflow の宣言はありません。
 
-failure は既存の FailureEvent と NoValue を経て処理され、失敗 write は原因 event ID を持つ UninitializedBinding を保存します。resolve で明示的に回復でき、回復済みイベントも履歴に残ります。
+演算の failure は履歴に残ります。代替値を使うには、値が必要になる位置で演算を Expression resolve に包みます。
 
 ```ginger
-var x: Float = mul<Float>(5e-324,0.5)
-resolve x {
-    FloatUnderflow { x = 0.0 }
+var x: Float = resolve mul<Float>(5e-324,0.5) {
+    FloatUnderflow { return 0.0 }
 }
-print<Float>(x) // 0.0（静的には未処理 FloatOverflow の警告が残る）
+print<Float>(x)
+
 ```
 
 **generic 演算の failure 契約:** add / sub / mul は `failure { IntegerOverflow when T in BoundedArithmetic }` と `failure { FloatOverflow when T in FiniteArithmetic }` を公開し、mul だけが `failure { FloatUnderflow when T in FiniteArithmetic }` を追加します。T = Int なら `{IntegerOverflow}`、T = Float の add / sub は `{FloatOverflow}`、mul は `{FloatOverflow, FloatUnderflow}` です。add はさらに `StringOverflow when T in BoundedString` を宣言し、標準の BoundedString には String が所属します。div は `{DivideByZero, FloatOverflow, FloatUnderflow}` を公開します。引数式の failure は別途合算します。FiniteArithmetic / BoundedArithmetic は TypeGroup であり、演算能力とは独立し、標準登録は Float / Int のみです。Int64 算術は未対応です。
@@ -260,12 +260,10 @@ print<Float>(x) // 0.0（静的には未処理 FloatOverflow の警告が残る�
 ```ginger
 sigtype DeferredInt() -> Int { failure { IntegerOverflow } }
 var t: Thunk<DeferredInt> = thunk(mul<Int>(9007199254740991, 2))
-var x: Int = force(t)
-resolve x {
-    IntegerOverflow {
-        x = 1
-    }
+var x: Int = resolve force(t) {
+    IntegerOverflow { return 1 }
 }
+
 print<Int>(x)
 ```
 
@@ -293,7 +291,7 @@ Phase 3C では custom builtin の `Thunk<SigTypeName>` return を後述の hand
 
 Phase 3A では runtime value contract を producer / consumer 双方で検証します。共通の `prepare_typed_value` は source TypeRef の検証 → widening → target TypeRef の検証を行います。`Int -> Float` / `Int -> Int64` の変換規則は変更せず、範囲外 Int や Bool-as-Int が変換により正常値になる前に停止します。`numeric.widen_value` は pure conversion helper のままです。
 
-checked identifier は expression の静的 TypeRef で読み出しを検証します。builtin / custom builtin / user function は全 argument の準備後にだけ実行し、parameter Cell に不正値を保存しません。引数式の評価順は従来どおり左から右です。user function の正常 return、typed Cell の初期化・再代入・resolve recovery も同じ preparation を通します。resolve は handler の正常終了時に対象 binding が Cell なら元イベントを解決し、違反時は既存 failure history を保持します。UninitializedBinding の read は原因 event ID を持つ NoValue、真の NoValue は ordinary value validation の対象外です。
+checked identifier は expression の静的 TypeRef で読み出しを検証します。builtin / custom builtin / user function は全 argument の準備後にだけ実行し、parameter Cell に不正値を保存しません。引数式の評価順は従来どおり左から右です。user function の正常 return、typed Cell の初期化・再代入・resolve recovery も同じ preparation を通します。引数の値が欠けると呼び出し前に MissingValueError で停止します。
 
 期待型は型検査が記録した expression / assignment target、resolved parameter / return、宣言の TypeRef を正本にします。generic は retained call frame の bindings で具体化し、Python 値・implementation ID・`Cell.typ` metadata から型を推測しません。NaN / ±inf などは print の出力、comparison / arithmetic の実行、custom consumer implementation の呼び出しより前に停止します。consumer 違反も FailureEvent を作らず resolve 不可の fatal `ValueContractViolation` です。既存の immutable snapshot と reason を使い、boundary は `value_read` / `call_argument` / `binding_write` / `function_return` / `force_argument` で区別します。
 
@@ -397,7 +395,7 @@ typegroup Insects { Bee, Butterfly }
 
 ### Cell / ThunkValue の shallow immutability（Phase 3B）
 
-`Cell` は frozen dataclass の immutable binding record です。`value` / `typ` / `mutable` の field reassignment は拒否します。`Cell.mutable` は binding 名を再束縛できるかを表す metadata で、Cell 自体の変更許可ではありません。language-level reassignment は従来どおり RHS の source validation → widening → target validation 後、新しい Cell で environment entry を置換します。初期化・parameter binding・resolve recovery も新しい Cell を作ります。失敗した初期化は `Cell(UninitializedBinding(...))` ではなく独立した `UninitializedBinding` entry で表現します。`Cell.typ` は inspection / ExecutionResult / tests / diagnostics 用に残し、型判断の正本は checked metadata のままです。
+`Cell` は frozen dataclass の immutable binding record です。`value` / `typ` / `mutable` の field reassignment は拒否します。`Cell.mutable` は binding 名を再束縛できるかを表す metadata で、Cell 自体の変更許可ではありません。language-level reassignment は従来どおり RHS の source validation → widening → target validation 後、新しい Cell で environment entry を置換します。初期化・parameter binding・resolve recovery も新しい Cell を作ります。失敗した初期化では binding を作成しません。
 
 `ThunkValue` も frozen dataclass で、`expr` / `env` / `outer` / `potential_failure_contract` の field binding は変更できません。保存 failure contract は constructor で `FailureId` の `set` / `frozenset` のみを受け取り、canonical `FailureSet`（`frozenset`）へ正規化します。元の mutable set を変更しても保存契約は変わらず、その他の iterable や不正 element は TypeError です。result TypeRef metadata は追加していません。
 
@@ -510,26 +508,23 @@ generic 関数フレームは call site で解決した binding を保持し、�
 
 関数本体では型注釈付きの `let name: Type = expr` / `var name: Type = expr` と再代入を使用できます。`let` と parameter は再代入不可、`var` は再代入可能です。宣言型は固定し、トップレベルと同じ安全な `Int → Float` / `Int → Int64` widening を初期化・再代入の境界で適用します。逆方向や `Int64 → Float` は許可しません。型注釈省略の `let x = 1` / `var x = 1` は未対応です。
 
-関数本体全体がひとつのローカルスコープです。引数とローカル変数は同じ名前空間に属し、引数名や宣言済みローカル名の再宣言は禁止します。宣言は順番に処理し、型検査では initializer の検査後に binding を追加します。実行時は initializer が正常値を生成すれば Cell、宣言済み failure により NoValue になれば UninitializedBinding を追加します。宣言前参照や `var x: Int = x` は拒否します。呼び出しごとにローカル環境を作り、関数外や次の呼び出しへ binding は漏れません。
+関数本体全体がひとつのローカルスコープです。引数とローカル変数は同じ名前空間に属し、引数名や宣言済みローカル名の再宣言は禁止します。宣言は順番に処理し、型検査では initializer の検査後に binding を追加します。実行時は initializer が正常値を生成すれば Cell を追加し、値が欠ければ停止します。宣言前参照や `var x: Int = x` は拒否します。呼び出しごとにローカル環境を作り、関数外や次の呼び出しへ binding は漏れません。
 
 同名のグローバル変数をローカル変数で shadow できますが、グローバル binding 自体は変更しません。既存の名前解決に従い、関数からのグローバル変数の読み取り・代入は型検査で拒否します。そのため同名グローバルがあっても `var x: Int = x` は拒否します。nested block scope・nested function・一般的な closure は追加していません。
 
-ローカル宣言では initializer の型を決定した後、宣言型との compatibility を検査します。次の例では overflow の原因 event ID とともに `return y` が NoValue を返します。トップレベルの resolve は result に伝播した元イベントを処理し、最後の print は 999 を出力します。initializer / assignment の failure は既存の関数 failure 上限検査へ合算します。initializer が宣言済み failure で失敗した変数は値を持たない未初期化 binding とし、再代入が失敗した場合も対象を原因 event ID 付きの未初期化 binding に置き換えます。
+ローカル変数の初期化にも正常値が必要です。次の関数は加算を直接保護し、overflow の場合に 999 を返します。
 
 ```ginger
 sig increment(Int) -> Int {
     failure { IntegerOverflow }
 }
 func increment(x: Int) {
-    var y: Int = add<Int>(x, 1)
-    return y
-}
-var result: Int = increment(9007199254740991)
-resolve result {
-    IntegerOverflow {
-        result = 999
+    return resolve add<Int>(x, 1) {
+        IntegerOverflow { return 999 }
     }
 }
+var result: Int = increment(9007199254740991)
+
 print<Int>(result)
 ```
 
@@ -745,102 +740,31 @@ catalog の `failures` は従来の文字列と条件付き object を混在で�
 
 現在は単一ソースに宣言と実行文を記述できます。`Catalog.ginger`・`Code.ginger`・`Impl.ginger` を役割別に自動読み込みする仕組みはありません。Catalog とソースの責務や標準実装の置換は未確定です。
 
-## failure と binding の解決
+## failure と resolve
 
-現在採用している仕様では、sig に宣言する failure は、呼び出し側が考慮すべき意味のある失敗可能性を記録する契約であり、その関数から外部へ漏れ得る failure の上限です。具体的な契約では、静的に推論した本体の `inferred_failures` が宣言の `declared_failures` の部分集合でなければなりません。generic 本体の条件付き契約には、下記の限定的な包含規則を適用します。
-
-```text
-inferred_failures ⊆ declared_failures
-```
-
-宣言に、現行実装では実際に発生しない failure が含まれていても許可します。resolveで回復可能なfailureも静的契約に含めます。実装バグや型検査で防ぐべき問題まで failure として列挙する必要はありません。
-
-sig 本体に `failure { DivideByZero, FloatOverflow, FloatUnderflow }` のようなカンマ区切りのブロックを記述できます。1行・複数行と末尾カンマを許可し、空ブロックは拒否します。単独指定も `failure { Never }` のようにブロックが必要です。複数ブロックも許可し、重複・矛盾はブロックをまたいで検査します。`when` は各要素に個別に作用し、ブロック全体には指定できません。個別 FailureId は `core/failure_spec.py` に定義されたものに限られ、宣言済み failureset 名も使用できます。
-
-- failure の省略と `failure { Never }` は、空集合、つまり「外部へ公開する failure なし」を表します。
-- Never と通常 failure の混在は、記述順によらず拒否します。
-- 同一 failure の重複（Never の重複を含む）は拒否します。
-- failure 名に型引数は付けられません。
-- JSON catalog とソースで、Never と重複の扱いを揃えています。
-
-条件付き宣言の構文は `failure { <FailureId> when <TypeVariable> in <TypeGroup> }` です。条件の型変数はその sig の有効な型変数、typegroup は宣言済みである必要があります。条件は require とは独立した optional property なので、`when T in BoundedArithmetic` のために `require T in BoundedArithmetic` を追加する必要はありません。
-
-内部の `FailureContract` は無条件の FailureSet と、`ConditionalFailure(FailureId, 型変数, guarantee)` の集合を保持します。generic 本体では条件を保存し、nested generic call は通常の型 binding で条件内の変数も置換します。
+値が必要な場所では、式形式の handler が対象式と互換な代替値を返します。
 
 ```ginger
-sig relay<U>(U, U) -> U {
-    require U guarantees Addable
-    failure {
-        StringOverflow when U in BoundedString,
-        IntegerOverflow when U in BoundedArithmetic,
-        FloatOverflow when U in FiniteArithmetic
-    }
-}
-func relay(a: U, b: U) {
-    return addTwo<U>(a, b)
+var x: Float = resolve div(1.0, 0.0) {
+    DivideByZero { return 1.0 }
 }
 ```
 
-先の addTwo と組み合わせると、callee の `T in BoundedArithmetic` は caller の `U in BoundedArithmetic` に置換されます。FiniteArithmetic の条件も同じく T から U に置換します。具体型が決まった call-site では TypeGroup の所属を評価し、`relay<Int>(1,2)` は `{IntegerOverflow}`、`relay<Float>(1.0,2.0)` は `{FloatOverflow}` に具体化します。この集合を effect・未処理警告・resolve 資格・user function の runtime 契約・`CallFrame.declared_failure_contract` に使います。CallFrame に symbolic contract は保持しません。
-
-上限検査では、FailureId・型変数・guarantee の3要素が完全一致する条件だけを同一視します。無条件の `failure { IntegerOverflow }` は同じ failure の conditional effect を cover できます。逆に、無条件で推論された IntegerOverflow を conditional declaration だけで cover することはできません。`failure { Never }` は conditional effect も cover しません。余分な無条件 failure を宣言する既存コードは有効で、Float の call にもその公開契約を残します。
+独立した文では対象式を一度評価し、その結果を破棄します。
 
 ```ginger
-var integer: Int = addTwo<Int>(9007199254740991, 1)
-resolve integer {
-    IntegerOverflow {
-        integer = 0
-    }
+resolve add<Int>(9007199254740991, 1) {
+    IntegerOverflow { print<Int>(1) }
 }
-var floating: Float = addTwo<Float>(1.0, 2.0)
 ```
 
-integer の resolve は許可され、実際の overflow を回復できます。floating の initializer は IntegerOverflow を持たないため、floating に対する同じ handler は静的エラーです。floating は FloatOverflow を持つので、その handler は許可されます。`thunk(addTwo<T>(...))` の潜在契約も concrete binding で既存の FailureSet に具体化し、runtime ThunkValue に symbolic contract は追加しません。
+対象式が正常値または Unit を生成すれば handler は実行されません。値が欠けた場合は直接の原因イベント ID に対して handler を選びます。文の handler が最後まで実行されると元イベントは resolved として履歴に残ります。handler 内で発生した別イベントは独立に記録されます。値の回復記録は式形式が代替値を生成した場合に作成します。
 
-conditional Never、集合参照自体への `when` 条件、同一 conditional clause の重複、同じ failure の unconditional / conditional の併記は拒否します。型名比較・AND / OR・任意の boolean・runtime 値条件・failure 型変数は未対応です。guarantee inheritance、associated types、overload、advanced typeclass resolution も導入していません。
-
-通常ユーザー関数では、到達可能なローカル宣言の initializer、再代入の右辺、return 式、式文の failure を合算し、未宣言 failure の伝播を型検査で拒否します。通常の呼び出しは callee の sig と引数式の failure を合算します。標準 add / sub / mul は上記の conditional contract を置換して使用します。条件付き宣言に表現されていない実装由来 failure も、該当 guarantee / method の実装から保守的に合算します。最初の無条件 return より後は failure 集計から除外しますが、既存の型検査は続けます。関数内 resolve で回復する failure も合算に残します。handled による上限検証の保留は廃止しました。
-
-標準 `div` は `DivideByZero`・`FloatOverflow`・`FloatUnderflow` を無条件に宣言しています。`div(1.0,2.0)` も3つすべてを持ちます。トップレベルで処理対象にしなければ未処理警告が出ます。値に応じた failure の絞り込みは行わないため、除数がゼロでない呼び出しも警告対象です。
-
-```ginger
-var x: Float = div(1.0, 0.0)
-resolve x {
-    DivideByZero {
-        x = 0
-    }
-    FloatOverflow {
-        x = 0
-    }
-    FloatUnderflow {
-        x = 0
-    }
-}
-print<Float>(x)
-```
-
-この例は警告なしで `0.0` を出力します。initializer が値を生成できないと、x は型・可変性・原因 event ID を持つ `UninitializedBinding` になります。`resolve x` はその原因 `FailureEvent` の FailureId に一致する handler を実行し、handler が正常終了した時点で x が正常値を持つ場合だけ元 event を resolved にします。
-
-resolve の静的資格は対象 binding に対する最新の write（initializer または assignment）から宣言・推論した failure 集合で検査します。通常の再代入はこの集合を置き換え、他 binding への write や式文は変更しません。handler は条件付き実行なので、後続 resolve では未実行経路と各 handler の最後の write の集合を合算します。同一 resolve 内の重複 FailureId、未知名、Never、failureset 名は拒否します。最新 write の failure 集合が空でなければ、集合外の FailureId も拒否します。対象は宣言済みの var に限ります。最新 write の failure 集合が空の場合は、既知の個別 FailureId を指定できます。宣言と各ハンドラの型を検査します。最新 write 自体に failure がなくても、代入元の NoValue が伝播した場合はハンドラが実行され得ます。
-
-- `resolve x` は、変数 x の最新の失敗に対応するハンドラを一つだけ実行します。ブロックの先頭に共通の `let`・`var` 宣言を書けます。共通変数はすべてのハンドラから参照でき、各ハンドラ自身の宣言は兄弟ハンドラには見えません。いずれも resolve 文の外には出ません。同名の再宣言は禁止です。
-- ハンドラは外部変数を参照でき、外部変数への直接代入は回復対象の x に限ります。共通またはハンドラ固有の var は再代入でき、let は再代入できません。ハンドラ内の resolve 文でローカル var の failure を明示的に回復できます。ネストしても外側の書き込み制限が適用されます。文のハンドラ内の return は禁止です。
-- x に未解決の直接原因があり、その種類に対応するハンドラがある場合だけ、共通宣言を記述順に初期化してから選択済みのハンドラを実行します。初期化時の failure は独立したイベントとして記録され、`caused_by` は x の元イベントを指します。ハンドラの再選択は行いません。失敗した変数の読み出しには通常の未初期化規則が適用されます。
-- latest write が success なら no-op です。latest write が failed なら handler を実行できます。他の unresolved event を検索しません。原因 FailureId に一致する handler がない場合も何もしません。
-- handler が `print<Int>(1)` などを正常に終えても、target への write が成功しなければ元 event は unresolved のままです。途中で正常値を書き込んでも、最後に NoValue を代入すれば元 event は unresolved のままです。
-- handler の target への代入が新しい宣言済み failure で失敗し、回復できなければ元 event と新 event は両方 unresolved です。新しい失敗代入が latest write になり、対象 binding は NoValue を伝播します。新 event の `caused_by` は元 event ID になります。元 event を handler の実行だけで resolved にはしません。
-- 成功時も event を削除せず、`ExecutionResult.failure_history` に resolved として保持します。`unresolved_events` は status に基づいて除外します。
-- FailureContractViolation、EvalError、Python 内部例外は resolve の対象外で、従来どおり fatal です。
-
-トップレベル未処理警告は write statement ごとに保持し、後続 resolve は最新 write の handler 対象だけを covered とします。同じ FailureId を持つ古い write の警告は消しません。handler 内の式や代入の failure は別の statement として集計し、後続 resolve はその handler の最新 write も対象にできます。静的な coverage は runtime 回復の成功を保証しません。警告だけでは実行を止めず、関数本体の上限契約違反を型エラーにする規則は維持します。
-
-builtin の宣言は静的解析が信頼する契約です。Python実装から契約を自動推論しませんが、runtimeでは実際のRaisedFailureを宣言と照合します。独自 builtin sig の宣言漏れは静的には検出できませんが、実際に未宣言 RaisedFailure が出た境界で契約違反として検出します。print / IO の failure 契約は未確定です。有効な Int の toFloat は failure を持ちません。現在、標準 print の出力失敗や、低水準 Python API から不正な巨大整数を直接渡した場合の toFloat 変換失敗は Python 例外として伝播し、通常の `FailureEvent` には変換されません。
-
-旧 `try` / `catch` 構文は削除しました。予約語として保持し、使用すると `try/catch has been removed; use resolve <binding>` という構文エラーになります。失敗し得る式の結果を var の initializer または再代入に置き、resolve でその binding を回復してください。
+初期化・再代入・引数・関数の return が値を必要とするとき、未回復の NoValue は MissingValueError で実行を停止させます。失敗した初期化は binding を作らず、再代入では旧値を保持します。引数は左から右に評価し、最初の値欠如で停止します。公開 API の `result.missing_value_error` は原因イベント ID と原因・利用位置を保持します。独立した式文は failure を記録して続行できます。旧構文 `resolve x { ... }` は構文エラーです。
 
 ## 属性構文の廃止
 
-Ginger の属性構文はすべて廃止しました。`@attr.io`、`@attr.handled` および汎用の `@attr.<name>` 構文は使用できず、通常の構文エラーになります。IO 操作に属性宣言は不要です。旧コードは属性を削除し、failure の扱いは通常の failure 契約と必要に応じた binding の resolve で記述してください。Catalog JSON の sig に `attrs` キーがある場合も、空配列を含め明示的に拒否します。
+Ginger の属性構文はすべて廃止しました。`@attr.io`、`@attr.handled` および汎用の `@attr.<name>` 構文は使用できず、通常の構文エラーになります。IO 操作に属性宣言は不要です。旧コードは属性を削除し、failure の扱いは通常の failure 契約と必要に応じた 対象式の resolve で記述してください。Catalog JSON の sig に `attrs` キーがある場合も、空配列を含め明示的に拒否します。
 
 failure の種類を指定しない runtime の握りつぶし、呼び出し先の静的 failure の除去、自身・直接依存・間接依存を理由とする上限契約検証の保留は行いません。`FAILURE_CONTRACT_DEFERRED` の note も生成しません。builtin の宣言を信頼する既存の検証境界は引き続き存在します。
 
@@ -868,114 +792,6 @@ Phase 3 時点では互換境界 `legacy_value` が NoValue を RaisedFailure �
 
 Phase 3 時点の未宣言 RaisedFailure の再送出は、Phase 7 で FailureContractViolation に置き換えました。通常イベントとしては登録しません。Python の実装エラーはイベント化しません。標準Float除算自身がゼロ除算をRaisedFailureとして通知します。bridgeはPython内部例外を変換しません。内部テストでは `_eval_program_with_context` に context を渡して通常と同じ経路を観測できます。Phase 8 で pipeline から ExecutionResult と履歴を公開しました。
 
-## statement 単位の継続（Phase 4）
-
-宣言済み builtin failure は `FailureEvent + NoValue` として式の親へ返します。引数は左から右に評価します。builtin・guarantee 経由の演算では、NoValue に達したら残りの引数と呼び出し先を実行しません。ユーザー定義関数では後続引数も評価し、失敗した引数を具体化済みの仮引数型・原因 event ID を持つ `UninitializedBinding` として束縛して、本体を実行します。失敗した引数の読み出しは、その原因 event ID とともに NoValue を伝播します。正常値の型検証・generic の静的型検査は維持し、未使用引数のイベントも未解決記録に残します。値を必要とする builtin は NoValue を伝播し、文を未完遂にして次の独立した文へ進みます。実行済みの副作用は取り消しません。
-
-```ginger
-print<Float>(div(1.0, 0.0))
-print<Int>(3)
-```
-
-この例は静的警告に続いて `3` を出力します。最初の print は呼び出されず、DivideByZero のイベントは unresolved のまま残ります。同じ failure の再発は別イベントです。`RuntimeContext.incomplete_statements` で root call ID、scope、文の index / 種類、原因 event ID を内部的に確認できます。index は program items または関数 body 内の0始まりで、source locationではありません。
-
-初期化失敗には `UninitializedBinding` を使用します。型・可変性・原因 event ID のみを保持し、None・0・NoValue を変数の値として保存しません。初期化 failure 自体では停止せず、独立した statement の実行を継続します。定義済み binding の読み出しは既存の原因 event ID とともに NoValue を依存先へ伝播します。未定義の識別子は型検査で拒否します。未初期化 var は後の正常代入で回復できます。再代入失敗も原因 event ID を保持する `UninitializedBinding` に置き換え、以前の正常値は読み出せません。トップレベル・関数ローカルとも、旧値を読み出さない正常な再代入で回復できます。通常の再代入で回復しても、過去の未解決 failure イベントは解決・削除しません。未宣言変数・型エラー・未宣言 RaisedFailure・Python 内部例外などの致命的エラーでは継続しません。
-
-関数本体の通常文でもNoValueなら次の独立文へ継続します。Phase 5以降は関数ごとのpendingを保持し、正常値・正常Unitと未解決failureが共存できます。明示returnなしで本体末尾へ到達した場合は、途中に未完遂文があっても正常Unitです。return式がNoValueなら関数を終了し、caller側で継続します。
-
-現在の resolve は対象 binding の latest failed write の直接原因だけを扱います。handler が実行されたこと自体では resolved にせず、handler が正常終了した時点で target が Cell なら元イベントの status を更新します。
-
-Thunk / force は EvalResult の受け渡しに必要な対応のみ行い、遅延評価・snapshot の既存規則は維持します。潜在契約のruntime照合は Phase 9 で追加しました。Phase 4 時点の公開 API は環境辞書でした。Phase 7 で契約違反、Phase 8 で ExecutionResult と履歴公開・main診断を導入しました。正常終了・契約違反時は未初期化bindingも結果環境に保持します。現在は宣言済みの未初期化 binding を読むと、原因 event ID とともに NoValue が伝播します。
-
-## 関数呼び出しごとの pending 伝播（Phase 5）
-
-実行開始時の `<program>` に加え、ユーザー関数を呼ぶたびに一意の CallFrame を作成します。parent_call_id は呼び出し元、declared_failure_contract は sig の契約を call-site binding で具体化した FailureSet です。type_bindings は解決済みの Ginger 型を保持します。実際に発生したイベントの pending_event_ids とは別に保持し、関数終了時の runtime 契約検証に使います。
-
-RuntimeContext.current_call_id を scope で切り替え、正常終了・NoValue・fatal 例外のいずれでも親へ復元します。終了したframeの履歴は削除しません。builtinイベントは発生時のcurrent call IDと実装originを保持し、callee終了時は未解決イベントIDだけをcallerへ渡します。イベントは作り直さず、発生元call IDも変更しません。resolvedイベントは履歴に残し、親pendingには追加しません。EvalError や Python 内部例外による fatal 終了時も、それ以前に発生した未解決イベントの参照は親へ伝播します。ただし FailureContractViolation による終了時は pending の親への伝播を停止し、既存のイベント履歴は保持します。
-
-CallFrame.pendingが実行時の正本です。関数のEvalResultには生成された値（またはNoValue）と関連イベントIDを添えます。正常値はpendingがあっても利用でき、値を得たことだけでfailureをresolvedにしません。関数末尾への到達は正常Unit `Value(None)` であり、途中の未完遂文によるpendingがあってもNoValueにはしません。失敗したreturnはPhase 4同様、関数を終了してNoValueを返します。callerはその依存文を未完遂とし、独立した次の文へ進みます。
-
-incomplete statementには実際のユーザー関数call IDが記録されます。resolve の選択根拠は RuntimeContext の latest write metadata が保持する直接の原因 event ID であり、関数の pending 全体を処理しません。
-
-同関数の反復呼び出し・再帰も呼び出し単位で区別します。テストの再帰は条件分岐のない現構文に合わせ、host builtinが3回目でfatalエラーを出す有限の実行でframe分離とcleanupを検証しています。FailureContractViolation導入はPhase 7、公開ExecutionResultはPhase 8、returnの終了規則とThunk契約の統合はPhase 9で確定しました。
-
-## function local resolve
-
-`resolve <binding>` は top-level var と、同じ関数内で宣言済みの local var に使えます。
-let・parameter・未宣言 binding は対象にできず、関数から global binding を操作することもできません。
-文の handler 内の return は禁止です。ローカル var の明示的な回復には nested resolve 文を使用できます。
-
-```ginger
-sig safeAddOne(Int) -> Int {
-    failure { Never }
-}
-func safeAddOne(x: Int) {
-    var result: Int = add<Int>(x, 1)
-    resolve result {
-        IntegerOverflow {
-            result = 888
-        }
-    }
-    return result
-}
-```
-
-`safeAddOne(1)` は 2、`safeAddOne(9007199254740991)` は 888 です。
-内部で IntegerOverflow が起こり得ても、関数境界までに確実に回復するため `failure { Never }` にできます。
-local resolve は既存の BindingWrite と `(call ID, binding name)` を使い、top-level と同じ evaluator を通ります。
-初期化失敗・再代入失敗はともに UninitializedBinding を保存し、resolve は最新 write の直接原因 event だけを回復します。
-反復呼び出し・caller/callee の同名 local は独立します。
-
-関数の outward contract は各 statement の failure 履歴を合算し、確実に回復する最新 write の
-matching FailureId だけを除去します。handler の最後の target write が failure-free と証明できることが必要です。
-handler が存在するだけ、print だけ、target write が失敗し得る場合は元 failure が残ります。
-handler 自身が生む failure、古い write の failure、無関係な pending event も残ります。
-conditional failure は既存の条件節を保持し、回復する FailureId の節だけを除去します。
-複数 handler 後に合流した write 履歴や、正常値と pending が共存し得る複数文の callee・由来不明の Thunk は
-保守的に契約へ残します。top-level の既存 warning coverage は変更していません。
-
-`tests/test_local_resolve.py` に local recovery・契約・call isolation・direct cause・Thunk・generic の回帰テストがあります。
-Scene 174 は initializer と Never、175 は再代入失敗後の回復、176 は最新 event のみの回復、177 は反復 call isolation を確認します。
-
-## binding に基づく resolve runtime
-
-`resolve <binding>` が対象とするのは current value ではなく **latest write attempt** です。initializer と assignment を同じ write として扱います。
-
-```ginger
-var x: Float = 5.0
-x = div(1.0, 0.0)
-resolve x {
-    DivideByZero {
-        x = 0
-    }
-}
-print<Float>(x)
-```
-
-出力は `0.0` です（静的には未指定の FloatOverflow / FloatUnderflow の警告が残ります）。失敗した再代入の直後は UninitializedBinding、latest write は failed です。独立した文は継続し、x の読み出しは NoValue を伝播します。handler の正常代入で current value は 0.0、latest write は success になり、元の DivideByZero event だけが resolved になります。
-
-```text
-initializer / assignment が NoValue
-→ 原因 event ID を保持する UninitializedBinding に更新
-→ latest write に直接原因 event ID を記録
-→ resolve binding が matching handler を実行
-→ handler 正常終了時に target が正常値を保持していれば元 event を resolved に更新
-```
-
-metadata は RuntimeContext の `(call ID, binding name)` ごとの不変な BindingWrite レコードに保持します。Cell は frozen のままで、ThunkValue / ThunkHandle は変更しません。成功 write は原因 ID を空にし、成功 write 数を増加させます。回復判定には handler 終了時の binding を使います。途中の正常代入に続く最後の代入が失敗した場合、元 event と新 event はともに unresolved です。
-
-`UninitializedBinding.related_event_ids` は診断用として維持します。値を要求する builtin の引数の NoValue は後続評価を止め、失敗した return は関数を終了するため、失敗 write の最新の関連 event ID が直接原因です。正常値と pending が共存した earlier event は回復しません。`calculate(mul<Float>(1e308, 1e308), 1)` では calculate 本体を実行します。失敗した仮引数を返すと、呼び出し元でその原因を resolve できます。仮引数を使わず正常値を返した場合は successful write となり、その binding の resolve では引数由来の未解決イベントを回復しません。
-
-`x = bad1()` の後に `x = bad2()` があれば、resolve x が見るのは bad2 の失敗だけです。同じ FailureId でも event ID で区別し、bad1 の event は unresolved history に残します。さらに `x = 123.0` が成功すれば latest write は success となり、古い失敗は回復対象になりません。その literal write に対する resolve は実行時に何もしません。静的 failure がある write が runtime で成功した場合は、resolve は合法ですが no-op です。
-
-handler の新 event には `caused_by = 元 event ID` を設定します。target への代入が失敗した場合も latest write はその新しい失敗で置き換え、元の write には戻しません。fatal な契約違反・EvalError・Python 例外は通常の終了経路へ変換しません。
-
-Thunk value の作成成功後に `force(t)` が失敗しても t への write ではないため、`resolve t` の資格には潜在 failure を追加しません。`var result: Int = force(t)` や `result = force(t)` の失敗は result の write として回復できます。式形式の `resolve force(t) { ... }` でも代替値を生成できます。
-
-手動確認用: Scene 170 は failed reassignment の回復、171 は最新の失敗だけの回復、172 は回復しない handler 後の読み出し停止、173 は calculate の引数失敗後、仮引数の読み出しで停止する例です。
-
-resolved event も履歴に残ります。CallFrame.pending_event_ids の参照は伝播履歴として保持し、現在有効な pending は `RuntimeContext.unresolved_pending` が status を照合して取得します。callee 終了時も unresolved だけを caller へ渡します。ExecutionResult の公開フィールドは変更していません。
-
 ## Thunk と遅延評価
 
 型注釈は `Thunk<SigTypeName>`、型パラメータがある場合は `Thunk<Deferred<Int>>` のように書きます。指定する名前は引数が0個の登録済み sigtype です。宣言は使用箇所の後にも置けます。戻り値の型と潜在 failure の上限はこの宣言で決まります。
@@ -985,9 +801,8 @@ sigtype DeferredInt() -> Int {
     failure { IntegerOverflow }
 }
 var t: Thunk<DeferredInt> = thunk(add<Int>(9007199254740991, 1))
-var x: Int = force(t)
-resolve x {
-    IntegerOverflow { x = 0 }
+var x: Int = resolve force(t) {
+    IntegerOverflow { return 0 }
 }
 print<Int>(x)
 ```
@@ -1005,7 +820,7 @@ print<Int>(x)
 | 型引数・ジェネリクス | TypeRef の再帰照合・置換に対応。一般的な variance、failure 型変数、overload、alpha-equivalence は未対応 |
 | guarantee の契約 | 明示した require を generic 本体の能力証明に使用。型・guarantee・method による既存 impl dispatch を維持し、単一継承に対応。複数継承・associated types・overload は未対応 |
 | failure の契約 | 型変数のTypeGroup条件と、条件の一致による上限検証に対応。ジェネリックfailuresetに対応し、一般的な条件論理は未対応。builtin 実装の自動推論はなく、print / IO の契約は未確定。未処理は警告 |
-| resolve | トップレベル／関数 local の var に対応。let・parameter、failureset handler、全種 failure を処理する handler、failure 値の取得構文は未対応 |
+| resolve | 対象式の個別 FailureId を指定。式形式では代替値を返し、文形式では値を破棄する |
 | handled | 廃止済み。sig / func / builtin sig で指定するとエラー |
 | Thunk | 明示的な潜在failure上限契約を保持し、forceで復元する。本体上限契約を検証 |
 | Catalog とソース | 役割の強制や複数ファイルの読み込みはない |
@@ -1040,13 +855,13 @@ python3 -B -m unittest discover -s tests -v
 | `ginger/ast.py` / `lower.py` | AST・型参照の定義と演算子式の変換 |
 | `ginger/symbols_builder.py` | 宣言の収集、sig / func の対応・catalog の検証 |
 | `ginger/typecheck.py` | 型・制約・failure 契約と resolve 資格の静的検査、明示的な型束縛と演算子の型解決 |
-| `ginger/eval.py` | 文・式の評価、binding 回復の確認、ユーザー関数と Thunk の評価境界 |
+| `ginger/eval.py` | 文・式の評価、failure の処理と代替値の評価、ユーザー関数と Thunk の評価境界 |
 | `ginger/builtin.py` | Python の組み込み実装と静的解析・runtime 共通の builtin failure 契約 |
 | `ginger/runtime/` | event / call frame 履歴・status・caused_by、契約検証、builtin bridge、評価結果・実行スナップショット、Thunk の保持データ |
 | `ginger/catalog/` / `core/` | 標準 JSON 定義、読み込み、failure 定義 |
 | `ginger/scripts/` | 現行の動作例と過去の試行サンプル |
 | `tests/test_failure_contract.py` | failure 契約・検証境界・既存動作の自動回帰テスト |
-| `tests/test_resolve.py` | binding に基づく resolve の静的検査・runtime・警告の回帰テスト |
+| `tests/test_resolve.py` | 対象式に基づく resolve の静的検査・runtime・警告の回帰テスト |
 
 ## 開発上の注意
 
@@ -1127,8 +942,8 @@ Addableの操作能力とTypeGroup所属は独立し、登録によってbuiltin
 複数型引数、未定義集合・TypeGroup、スコープ外の型変数を拒否します。
 同名の引数なし／ジェネリック宣言によるオーバーロードや、集合の入れ子参照は許可しません。
 
-集合名自体は FailureId ではなく、resolve の handler 名には使用できません。対象 binding の
-最新 write から静的に発生しうる個別の FailureId を指定してください。集合演算は未導入です。`@attr.handled` は上記 Phase 1 で廃止しました。
+集合名自体は FailureId ではなく、resolve の handler 名には使用できません。対象式の
+契約に基づいて静的に発生しうる個別の FailureId を指定してください。集合演算は未導入です。`@attr.handled` は上記 Phase 1 で廃止しました。
 
 ## runtime failure 契約検証（Phase 7）
 
@@ -1140,7 +955,7 @@ builtinは引数評価後、実装自身が送出したRaisedFailureだけを、
 
 Violationはresolveの対象ではありません。handler中の違反はfatalで、元の原因eventをresolvedにはしません。診断にはfailure、origin、違反境界名、call ID、宣言集合、存在する場合event IDを含めます。内部RuntimeContextの `last_contract_violation` で参照できます。公開ExecutionResultとmain表示への統合はPhase 8です。
 
-forceで実際に評価されたbuiltinとユーザー関数には同じ境界検証が適用されます。Thunkの潜在契約照合とforce時のcall帰属はPhase 9で統合しました。returnはNoValueでも関数を終了します。
+forceで実際に評価されたbuiltinとユーザー関数には同じ境界検証が適用されます。Thunkの潜在契約照合とforce時のcall帰属はPhase 9で統合しました。return の値欠如は MissingValueError で停止します。
 
 ## 公開実行結果（Phase 8）
 
@@ -1160,7 +975,7 @@ if result.contract_violation is not None:
 
 取得可能な情報:
 
-- `environment`: 正常終了または契約違反で停止した時点のトップレベル環境。確定済み値と未初期化bindingを保持し、失敗した値を捏造しません。関数ローカル環境は含みません。
+- `environment`: 実行が終了した時点のトップレベル環境。確定済みの bindingを保持し、失敗した値を捏造しません。関数ローカル環境は含みません。
 - `failure_history`: resolvedを含む全FailureEventの発生順tuple。event ID、発生call ID、caused_byをそのまま保持します。
 - `unresolved_events`: 履歴のstatusから毎回導出するtuple。同種failureも別イベントです。
 - `call_frames`: call IDからCallFrameを取得できる読み取り専用mapping。終了済みframeとparent関係も保持します。
@@ -1176,24 +991,6 @@ Python内部例外、parse/typecheckエラーは結果へ隠さず従来の例�
 mainはunresolvedイベントを1件ずつstderrへ表示し、failure名・event ID・origin・call IDを含めます。resolved履歴は自動表示しません。契約違反もstderrへ専用診断を出し終了コード1、正常完走はunresolvedの有無によらず0です。既存の静的警告もstderrへ移しました。Python内部例外は隠しません。
 
 Phase 9でreturnの既存終了規則を確定し、Thunk/forceの潜在契約・call帰属を統合しました。
-
-## returnと遅延評価（Phase 9）
-
-`return expr` に到達すると、Value/NoValueにかかわらず現在の関数を終了します。NoValueでも後続文や第二returnは実行せず、静的解析のreturn以降到達不能という規則を維持します。NoValueは原因event IDとともにcallerへ返り、callerの依存statementを未完遂にした後、次の独立statementで継続します。正常値・Unit・NoValue を caller へ返す前には関数の failure 契約を検証します。評価途中の EvalError や Python 内部例外ではこの検証へ進まず、元の例外を送出します。
-
-正常値とpending failureは共存し、正常Unit `Value(None)` とNoValueは別です。定義済みの未初期化bindingをinitializer・print・returnで読むと、既存の原因event IDとともにNoValueが伝播します。
-
-Thunkは非memoizedです。作成時には式を実行せず、FailureEventも生成しません。作成時のlexical environmentと、sigtype に宣言された潜在failure契約を保持します。forceごとに再評価するため、実際に同じfailureが再発すれば別eventになります。既存の環境capture方式は変更していません。
-
-force時は通常のEvalResult経路を使います。NoValueなら親演算を実行せず、正常値とpendingが共存するなら両方を保持します。builtinとユーザー関数の契約検証を通した後、今回のforce中に新しく生じたunresolved eventを、Thunkが保持する宣言契約およびforce引数の公開Thunk型の潜在契約に照合します。契約外なら境界種別 `thunk`、境界名 `force` のFailureContractViolationとして停止し、既存eventを履歴へ残します。
-
-Phase 2.5 の builtin return 時の保存契約 subset 検査後も、この force 時の二重の failure 契約検証を維持します。Phase 3A では保存 metadata の契約超過を read / argument / force 開始時にも検出し、実 failure が出なくても停止します。その検証後に成功値だけを value contract で検査し、違反は `ExecutionResult.value_contract_violation` に記録します。FailureContractViolation と ValueContractViolation は別の診断です。
-
-Thunkが未初期化bindingをcaptureすること自体は許可します。force がその binding を読むと、作成時の snapshot にある原因 event ID とともに NoValue を返します。新しい FailureEvent は生成しません。capture 後に元の var に正常値を代入しても snapshot の状態は維持されます。
-
-force専用CallFrameは追加していません。builtin failureはforce実行中のcurrent callへ帰属し、Thunk内のユーザー関数呼び出しは通常のchild frameを作ります。lexical environmentを作成元から取得してもcall identityを作成元へ戻しません。
-
-force中に生成されたeventがbindingのwrite失敗の原因になれば、resolveでそのbindingを回復できます。handler内forceの新eventには通常どおりcaused_byが付き、対象が回復しなければ元eventもunresolvedのままです。Python内部例外は通常の例外として表面化し、Violationは既存のExecutionResult.contract_violationへ、その他の履歴・frame・未完遂記録も既存フィールドへ公開します。公開結果フィールドは変更していません。
 
 ### 数値型の名称に関する調査（今回の実装変更なし）
 
@@ -1216,54 +1013,3 @@ force中に生成されたeventがbindingのwrite失敗の原因になれば、r
 | Binary64 | 表現形式を正確に示し、Float の実用値域と区別できる | IEEE 用語の知識が必要で、比較・failure の方針までは伝わらない |
 
 提案は Binary64 を第一候補、使い慣れた命名を重視するなら Float64 とし、どちらも値契約を明示することです。Float → 新型は全域で値を保存でき、逆方向は NaN / Infinity を拒否する明示変換が必要です。変換失敗の契約、NaN payload・signaling NaN の保持、演算時の特殊値の伝播、比較APIは未決定です。今回、Int64 の改名も新型・変換APIの追加も行っていません。
-
-
-### resolve 式による代替値の生成
-
-`resolve <式> { FailureName { return <代替値> } }` は、初期化式、再代入の右辺、関数の return 式、呼び出し引数などで使えます。
-文の先頭の `resolve x { ... }` は従来の binding 回復文として解釈します。式として単独で使う場合は括弧で囲みます（式文の型の規則は従来どおりです）。
-
-```ginger
-var x: Float = 8.0
-x = resolve div(1.0, 0.0) {
-    DivideByZero {
-        return x
-    }
-}
-print<Float>(x) // 8.0
-```
-
-右辺の評価が完了するまで代入先は更新されないため、このハンドラは古い正常値を読めます。
-元の式が正常値を生成した場合、その値を返し、ハンドラは実行しません。
-正常値を生成しなかった場合は、既存の失敗伝播と同じく最新の関連イベントを直接原因として、その種類に対応するハンドラを実行します。以前の独立した pending イベントは回復対象にしません。
-
-ハンドラ内の `return` は、その resolve 式だけの代替値を指定し、後続処理を実行しません。関数の return とは別の制御として扱い、ネスト時には最も内側のハンドラに対応します。ハンドラ内で呼び出した関数の return は従来どおり関数を終了します。
-
-各 failure ハンドラには独立したスコープがあります。外側の変数は参照できます。直接代入できるのはそのハンドラで宣言した `var` だけです。`let` と `var` の宣言は外側や兄弟ハンドラから見えず、既に見える名前の再宣言は従来どおり型エラーです。ネストした式ハンドラからは、親ハンドラの変数も読み取り専用です。関数呼び出しの副作用は従来どおりです。
-
-式はハンドラの `return` で代替値を生成します。文の `resolve x` は既存変数の失敗を扱い、ハンドラ内で `x` に正常な値を書き込むと回復します。
-
-| ハンドラの結果 | resolve 式の値 | 元イベント |
-|---|---|---|
-| 正常な代替値を return | 代替値 | resolved |
-| return 式が failure | NoValue | unresolved |
-| 対応ハンドラなし | NoValue | unresolved |
-
-各式ハンドラは自身の `return` が必須で、省略すると型検査エラーです。対応するハンドラがない場合や return 式が失敗した場合は従来どおり NoValue が伝播します。NoValue を再代入すると var は失敗状態になり、独立した後続文は継続します。その var の読み出しは原因イベント ID 付きの NoValue を返します。ハンドラ内の新イベントは独立に記録し、`caused_by` で元イベントを参照します。代替値生成に失敗した場合も両方の履歴と関連 ID を保持します。正常な代替値を返せても、ハンドラ内の別の failure は未解決のまま残ります。
-
-代替値の型は元の式の型と整合する必要があります。既存の widening は利用できますが、新しい暗黙変換はありません。型違反や致命的な読み出し停止は通常の failure として捕捉しません。
-
-resolve 式では回復可能な failure も発生可能性として sig に宣言します。ハンドラ内の failure も含みます。
-
-```ginger
-sig calculate() -> Float {
-    failure { DivideByZero, FloatOverflow, FloatUnderflow }
-}
-func calculate() {
-    return resolve div(1.0, 0.0) {
-        DivideByZero { return 0.0 }
-    }
-}
-```
-
-既存の resolve 文の構文・回復条件・静的解析は維持しています。式形式の回帰テストは `tests/test_resolve_expression.py` にあります。

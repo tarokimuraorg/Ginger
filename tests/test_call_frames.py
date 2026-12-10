@@ -36,7 +36,7 @@ class CallFrameTests(unittest.TestCase):
         env, stdout = self.run_source(
             'sig a() -> Int { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
             'sig b() -> Int { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
-            'func a() { return b() }\nfunc b() { print<Float>(div(1.0,0.0))\nreturn 3 }\n'
+            'func a() { return b() }\nfunc b() { div(1.0,0.0)\nreturn 3 }\n'
             'var x: Int = a()\nprint<Int>(x)')
         self.assertEqual((env['x'].value, stdout), (3, '3\n'))
         self.assertEqual(len(self.context.failure_history), 1)
@@ -59,9 +59,9 @@ class CallFrameTests(unittest.TestCase):
         with patch('ginger.eval.eval_user_func', side_effect=observe):
             env, stdout = self.run_source(
                 'sig f() -> Int { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
-                'func f() { print<Float>(div(1.0,0.0))\nreturn 3 }\n'
+                'func f() { div(1.0,0.0)\nreturn 3 }\n'
                 'sig u() -> Unit { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
-                'func u() { print<Float>(div(1.0,0.0)) }\n'
+                'func u() { div(1.0,0.0) }\n'
                 'var x: Int = add<Int>(f(),1)\nlet unit: Unit = u()\nprint<Int>(x)')
         self.assertEqual(stdout, '4\n')
         self.assertIsNone(env['unit'].value)
@@ -70,18 +70,17 @@ class CallFrameTests(unittest.TestCase):
         self.assertEqual(self.context.get_call(1).pending_event_ids, (1, 2))
 
     def test_failed_return_no_value_and_caller_incomplete(self):
-        env, stdout = self.run_source(
-            'sig f() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
-            'func f() { return div(1.0,0.0)\nprint<Int>(9) }\nvar x: Float = f()\nprint<Int>(3)')
-        self.assertEqual(stdout, '3\n')
-        self.assertIsInstance(env['x'], evaluator.UninitializedBinding)
-        self.assertEqual([r.call_id for r in self.context.incomplete_statements], [2, 1])
-        self.assertEqual(self.context.get_call(1).pending_event_ids, (1,))
-        self.assertEqual(self.context.get_call(2).pending_event_ids, (1,))
+        with self.assertRaises(evaluator.MissingValueError) as stopped:
+            self.run_source('sig f() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } } '
+                            'func f() { return div(1.0,0.0) } var x: Float = f() print<Int>(3)')
+        self.assertEqual(stopped.exception.cause_event_id, 1)
+        self.assertEqual([r.call_id for r in self.context.incomplete_statements], [2])
+        for call in self.context.call_frames.values():
+            self.assertEqual(call.pending_event_ids, (1,))
 
     def test_repeated_calls_and_top_level_origin(self):
         self.run_source('sig f() -> Unit { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
-                        'func f() { print<Float>(div(1.0,0.0)) }\nf()\nf()\nprint<Float>(div(1.0,0.0))')
+                        'func f() { div(1.0,0.0) }\nf()\nf()\ndiv(1.0,0.0)')
         self.assertEqual([e.call_id for e in self.context.failure_history], [2, 3, 1])
         self.assertEqual([e.event_id for e in self.context.failure_history], [1, 2, 3])
         self.assertEqual(self.context.get_call(1).pending_event_ids, (1, 2, 3))
@@ -108,7 +107,7 @@ class CallFrameTests(unittest.TestCase):
                 with patch.dict(BUILTINS, {'core.int.print': fail}):
                     with self.assertRaises(FailureContractViolation if isinstance(error, RaisedFailure) else type(error)) as raised:
                         self.run_source('sig f() -> Unit { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
-                                        'func f() { print<Float>(div(1.0,0.0))\nprint<Int>(1) }\nf()\nprint<Int>(3)')
+                                        'func f() { div(1.0,0.0)\nprint<Int>(1) }\nf()\nprint<Int>(3)')
                 if not isinstance(error, RaisedFailure):
                     self.assertIs(raised.exception, error)
                 self.assertEqual(seen, [2])
@@ -126,14 +125,14 @@ class CallFrameTests(unittest.TestCase):
 
     def test_resolve_keeps_original_child_event_and_frame_references(self):
         env, stdout = self.run_source('sig f() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
-                                     'func f() { return div(1.0,0.0) }\n'
+                                     'func f() { return resolve div(1.0,0.0) { DivideByZero { print<Int>(2) return 2 } } }\n'
                                      'var x: Float = f()\n'
-                                     'resolve x { DivideByZero { x = 2\nprint<Int>(2) } }\nprint<Int>(3)')
+                                     'print<Int>(3)')
         self.assertEqual(stdout, '2\n3\n')
         self.assertEqual(env['x'].value, 2.0)
         self.assertEqual(self.context.failure_history[0].call_id, 2)
         self.assertEqual(self.context.failure_history[0].status, FailureStatus.RESOLVED)
-        self.assertEqual(self.context.get_call(1).pending_event_ids, (1,))
+        self.assertEqual(self.context.get_call(1).pending_event_ids, ())
         self.assertEqual(self.context.get_call(2).pending_event_ids, (1,))
         self.assertEqual(self.context.unresolved_pending(1), ())
         self.assertEqual(self.context.unresolved_pending(2), ())

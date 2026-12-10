@@ -95,19 +95,13 @@ failureset B { IOErr, DivideByZero, FloatOverflow, FloatUnderflow }
                 parse(SET + f'sig f() -> Unit {{ {clause} }}')
 
     def test_resolve_only_individual_ids(self):
-        prefix = SET + '''
-sig f() -> Float { failure { CalculationFailure } }
-func f() { return div(1.0, 0.0) }
-var x: Float = f()
-'''
-        with self.assertRaisesRegex(TypecheckError, "unknown failure 'CalculationFailure'"):
-            checked(prefix + 'resolve x { CalculationFailure { x = 0 } }')
-        program, diags = checked(prefix + 'resolve x { DivideByZero { x = 0\nprint<Int>(0) }\n'
-                                 'IOErr { x = 1\nprint<Int>(1) } }')
+        prefix = SET + 'sig divide(Float,Float) -> Float { failure { CalculationFailure } builtin core.float.div } '
+        for failure, message in [('CalculationFailure', 'unknown failure'), ('PrintErr', 'no declared or inferred')]:
+            with self.subTest(failure=failure), self.assertRaisesRegex(TypecheckError, message):
+                checked(prefix + f'resolve divide(1.0,0.0) {{ {failure} {{}} }}')
+        program, diags = checked(prefix + 'resolve divide(1.0,0.0) { DivideByZero { print<Int>(0) } IOErr {} }')
         self.assertEqual([d.message for d in diags], ['unhandled failures: FloatOverflow, FloatUnderflow'])
         self.assertEqual(output(program), '0\n')
-        with self.assertRaisesRegex(TypecheckError, "cannot resolve 'PrintErr'"):
-            checked(prefix + 'resolve x { PrintErr { x = 0 } }')
 
     def test_catalog_reference(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -137,6 +131,6 @@ var x: Float = f()
                 self.assertEqual(named.items, explicit.items)
                 self.assertFalse(any(d.code == 'FAILURE_CONTRACT_DEFERRED' for d in named))
         _, diags = checked(SET + 'sig h(Int) -> Unit { failure { CalculationFailure } '
-                           'builtin core.int.print }\nvar x: Unit = h(1)\n'
-                           'resolve x { IOErr { x = print<Int>(0) } }')
+                           'builtin core.int.print }\nresolve h(1) '
+                           '{ IOErr { print<Int>(0) } }')
         self.assertEqual([d.message for d in diags], ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow'])

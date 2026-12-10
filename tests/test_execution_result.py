@@ -34,26 +34,26 @@ class ExecutionResultTests(unittest.TestCase):
             self.assertIsNone(result.contract_violation)
 
     def test_unresolved_multiple_events_and_incomplete_bindings(self):
-        result, stdout = self.capture('var x: Float = div(1.0,0.0)\n'
-                                      'print<Float>(div(2.0,0.0))\nvar y: Int = 3\nprint<Int>(y)')
+        result, stdout = self.capture('div(1.0,0.0)\n'
+                                      'div(2.0,0.0)\nvar y: Int = 3\nprint<Int>(y)')
         self.assertEqual(stdout, '3\n')
-        self.assertIsInstance(result.environment['x'], evaluator.UninitializedBinding)
+        self.assertNotIn('x', result.environment)
         self.assertEqual(result.environment['y'].value, 3)
         self.assertEqual([e.event_id for e in result.unresolved_events], [1, 2])
         self.assertIsNone(result.contract_violation)
         record = result.incomplete_statements[0]
         self.assertEqual((record.scope, record.statement_index, record.statement_kind,
-                          record.call_id, record.related_event_ids), ('<program>', 0, 'VarDecl', 1, (1,)))
+                          record.call_id, record.related_event_ids), ('<program>', 0, 'ExprStmt', 1, (1,)))
         self.assertEqual(result.call_frames[1].pending_event_ids, (1, 2))
 
     def test_resolved_and_caused_by(self):
-        result, _ = self.capture('var x: Float = div(1.0,0.0)\n'
-                                'resolve x { DivideByZero { x = 2 } }')
+        result, _ = self.capture('var x: Float = resolve div(1.0,0.0) '
+                                ' { DivideByZero { return 2 } }')
         self.assertEqual(result.failure_history[0].status, FailureStatus.RESOLVED)
         self.assertEqual(result.unresolved_events, ())
         self.assertEqual(result.call_frames[1].pending_event_ids, (1,))
-        result, _ = self.capture('var x: Float = div(1.0,0.0)\n'
-                                'resolve x { DivideByZero { x = 2\nx = div(2.0,0.0) } }')
+        result, _ = self.capture('var x: Float = resolve div(1.0,0.0) '
+                                ' { DivideByZero { return div(2.0,0.0) } }')
         original, new = result.failure_history
         self.assertEqual(new.caused_by, original.event_id)
         self.assertEqual(result.unresolved_events, (original, new))
@@ -98,7 +98,7 @@ class ExecutionResultTests(unittest.TestCase):
 
     def test_snapshot_independent_of_runtime(self):
         context = RuntimeContext()
-        env = evaluator._eval_program_with_context(compile('var x: Float = div(1.0,0.0)'), context)
+        env = evaluator._eval_program_with_context(compile('var x: Float = 2.0 div(1.0,0.0)'), context)
         result = ExecutionResult.from_context(env, context)
         context.resolve(1)
         context.create_call('later')
@@ -155,8 +155,8 @@ class ExecutionResultTests(unittest.TestCase):
         with patch.dict(BUILTINS, {'test.broken': broken}):
             with self.assertRaises(ZeroDivisionError) as caught:
                 self.capture('sig broken() -> Float { failure { DivideByZero } builtin test.broken }\n'
-                             'var x: Float = broken()\n'
-                             'resolve x { DivideByZero { x = 9 } }\nprint<Int>(3)')
+                             'var x: Float = resolve broken() '
+                             '{ DivideByZero { return 9 } }\nprint<Int>(3)')
         self.assertIs(caught.exception, error)
 
     def test_standard_demo_runs_scene_3(self):
@@ -170,12 +170,12 @@ class ExecutionResultTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "-1\n0.0\n")
         self.assertEqual(result.stderr, "warning[UNHANDLED_FAILURES]: "
-                         "unhandled failures: FloatOverflow, FloatUnderflow\n")
+                         "unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow\n")
 
     def test_cli_diagnostics_and_exit_codes(self):
         cases = [('', 0, ''),
-                 ('var x: Float = div(1.0,0.0)\nresolve x { DivideByZero { x = 2 } }', 0, ''),
-                 ('print<Float>(div(1.0,0.0))\nprint<Float>(div(2.0,0.0))\nprint<Int>(3)', 0, 'Unresolved failure: DivideByZero'),
+                 ('var x: Float = resolve div(1.0,0.0) { DivideByZero { return 2 } }', 0, ''),
+                 ('div(1.0,0.0)\ndiv(2.0,0.0)\nprint<Int>(3)', 0, 'Unresolved failure: DivideByZero'),
                  ('sig raw(Float,Float) -> Float { builtin core.float.div }\nprint<Float>(raw(1.0,0.0))\nprint<Int>(3)', 1, 'Failure contract violation')]
         for source, code, diagnostic in cases:
             with self.subTest(source=source):
@@ -191,7 +191,7 @@ class ExecutionResultTests(unittest.TestCase):
                 elif code:
                     self.assertEqual(out.getvalue(), '')
                 else:
-                    self.assertEqual(err.getvalue(), 'warning[UNHANDLED_FAILURES]: unhandled failures: FloatOverflow, FloatUnderflow\n' if 'div(' in source else '')
+                    self.assertEqual(err.getvalue(), 'warning[UNHANDLED_FAILURES]: unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow\n' if 'div(' in source else '')
         out, err = io.StringIO(), io.StringIO()
         # Keep this regression independent of the demo selected by main.
         source = (Path(__file__).parents[1] / 'ginger/scripts/Scene_1.ginger').read_text(encoding='utf-8')

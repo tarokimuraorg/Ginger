@@ -1,212 +1,94 @@
 import unittest
-import test_resolve
-from test_failure_contract import checked
+
 from ginger.errors import TypecheckError
 from ginger.runtime.failures import FailureStatus
+from test_failure_contract import checked, recorded
+
+INT_MAX = 9007199254740991
 
 
 class LocalResolveTests(unittest.TestCase):
-    public_result = test_resolve.ResolveTests.public_result
-    run_source = test_resolve.ResolveTests.run_source
+    def program(self, body, failures="Never", ret="Int"):
+        return f"sig f(Int) -> {ret} {{failure {{{failures}}}}} func f(x: Int) {{ {body} }} "
 
-    def program(self, body, failures='Never', ret='Int'):
-        return (f'sig f(Int) -> {ret} {{ failure {{ {failures} }} }}\n'
-                f'func f(x: Int) {{ {body} }}\n')
+    def test_initializer_and_reassignment_are_isolated_between_calls(self):
+        for declaration in ("var y: Int = ", "var y: Int = 123 y = "):
+            with self.subTest(declaration=declaration):
+                body = declaration + "resolve x + 1 { IntegerOverflow { return 888 } } return y"
+                source = self.program(body, "IntegerOverflow")
+                _, ctx, out = recorded(checked(source + f"print<Int>(f(1)) print<Int>(f({INT_MAX})) print<Int>(f(1))")[0])
+                self.assertEqual(out, "2\n888\n2\n")
+                event, = ctx.failure_history
+                self.assertEqual(event.status, FailureStatus.RESOLVED)
+                self.assertEqual(event.call_id, 3)
+                writes = [key for key in ctx._binding_writes if key[1] == "y"]
+                self.assertEqual({key[0] for key in writes}, {2, 3, 4})
 
-    def test_initializer_never_and_call_isolation(self):
-        source = self.program('var y: Int = x + 1\n'
-            'resolve y { IntegerOverflow { y = 888 } }\nreturn y')
-        result, stdout = self.public_result(source +
-            'print<Int>(f(1))\nprint<Int>(f(9007199254740991))\nprint<Int>(f(1))')
-        self.assertEqual(stdout, '2\n888\n2\n')
-        self.assertFalse(result.unresolved_events)
-        self.assertIsNone(result.contract_violation)
-        self.assertEqual(result.failure_history[0].status, FailureStatus.RESOLVED)
+    def test_statement_handler_without_replacement_can_discharge_builtin(self):
+        source = self.program("resolve x + 1 { IntegerOverflow { print<Int>(999) } } return 3")
+        _, ctx, out = recorded(checked(source + f"print<Int>(f({INT_MAX}))")[0])
+        self.assertEqual(out, "999\n3\n")
+        self.assertEqual(ctx.get_event(1).status, FailureStatus.RESOLVED)
+        self.assertFalse(ctx.value_recoveries)
 
-    def test_reassignment_recovers_without_reading_old_value(self):
-        result, stdout = self.public_result(self.program('var y: Int = 123\ny = x + 1\n'
-            'resolve y { IntegerOverflow { y = 888 } }\nreturn y') +
-            'print<Int>(f(9007199254740991))')
-        self.assertEqual(stdout, '888\n')
-        self.assertFalse(result.unresolved_events)
+    def test_partial_handler_and_independent_effects_in_local_contract(self):
+        body = ("resolve div(1.0,0.0) { DivideByZero { add<Int>(x,1) } } return 0")
+        for declared, missing in (("FloatOverflow,FloatUnderflow", "IntegerOverflow"),
+                                  ("IntegerOverflow,FloatUnderflow", "FloatOverflow")):
+            with self.subTest(declared=declared), self.assertRaisesRegex(TypecheckError, missing):
+                checked(self.program(body, declared))
+        _, ctx, _ = recorded(checked(self.program(body, "IntegerOverflow,FloatOverflow,FloatUnderflow")
+                                     + f"f({INT_MAX})")[0])
+        self.assertEqual(ctx.unresolved_pending(1), (2,))
+        self.assertEqual(ctx.get_event(2).caused_by, 1)
 
-    def test_no_target_write_rejected_for_never(self):
-        with self.assertRaisesRegex(TypecheckError, 'may propagate undeclared failures: IntegerOverflow'):
-            checked(self.program('var y: Int = x + 1\n'
-                'resolve y { IntegerOverflow { print<Int>(999) } }\nreturn y'))
+    def test_nested_calls_do_not_share_same_local_name(self):
+        inner = self.program("var y: Int = resolve x + 1 {IntegerOverflow {return 888}} return y", "IntegerOverflow")
+        outer = ("sig g(Int) -> Int { failure {IntegerOverflow} } func g(x: Int) { "
+                 "var y: Int = resolve x + 2 {IntegerOverflow { print<Int>(f(x)) return 777 }} return y } ")
+        _, ctx, out = recorded(checked(inner + outer + f"print<Int>(g({INT_MAX}))")[0])
+        self.assertEqual(out, "888\n777\n")
+        self.assertEqual([e.call_id for e in ctx.failure_history], [2, 3])
+        self.assertEqual([e.caused_by for e in ctx.failure_history], [None, 1])
+        self.assertFalse(ctx.unresolved_pending(1))
 
-    def test_failed_handler_requires_original_and_new_failure(self):
-        prefix = 'sig risky() -> Int { failure { IOErr } builtin test.risky }\n'
-        body = ('var y: Int = 123\ny = x + 1\n'
-                'resolve y { IntegerOverflow { y = risky() } }\nreturn y')
-        from unittest.mock import patch
-        from ginger.builtin import BUILTINS
-        for failures, missing in [('IOErr', 'IntegerOverflow'), ('IntegerOverflow', 'IOErr')]:
-            with patch.dict(BUILTINS, {'test.risky': lambda: 1}), self.subTest(failures=failures), self.assertRaisesRegex(TypecheckError, missing):
-                checked(prefix + self.program(body, failures))
-        from unittest.mock import Mock, patch
-        from ginger.builtin import BUILTINS
-        from ginger.runtime.failures import RaisedFailure
-        from ginger.core.failure_spec import FailureId
-        with patch.dict(BUILTINS, {'test.risky': Mock(side_effect=RaisedFailure(FailureId.IOErr))}):
-            result, stdout = self.public_result(prefix + self.program(body.replace('return y', 'return 4'), 'IOErr, IntegerOverflow') +
-                                               'print<Int>(f(9007199254740991))')
-        self.assertEqual(stdout, '4\n')
-        self.assertEqual(len(result.unresolved_events), 2)
-        self.assertEqual(result.failure_history[1].caused_by, result.failure_history[0].event_id)
+    def test_thunk_creation_and_force_have_separate_contracts(self):
+        decl = "sigtype Checked() -> Int { failure {IntegerOverflow} } "
+        create = "let t: Thunk<Checked> = thunk(x + 1) "
+        _, ctx, _ = recorded(checked(decl + self.program(create + "return 1") + f"f({INT_MAX})")[0])
+        self.assertFalse(ctx.failure_history)
+        body = create + "return resolve force(t) { IntegerOverflow {return 888} }"
+        with self.assertRaisesRegex(TypecheckError, "undeclared failures: IntegerOverflow"):
+            checked(decl + self.program(body))
+        _, ctx, out = recorded(checked(decl + self.program(body, "IntegerOverflow") + f"print<Int>(f({INT_MAX}))")[0])
+        self.assertEqual(out, "888\n")
+        self.assertEqual(ctx.get_event(1).status, FailureStatus.RESOLVED)
 
-    def test_partial_handler(self):
-        body = 'var y: Float = div(1.0,0.0)\nresolve y { DivideByZero { y = 0.0 } }\nreturn y'
-        checked(self.program(body, 'FloatOverflow, FloatUnderflow', 'Float'))
-        with self.assertRaisesRegex(TypecheckError, 'FloatOverflow'):
-            checked(self.program(body, 'Never', 'Float'))
+    def test_binding_targets_and_statement_return_are_rejected(self):
+        for target in ("x", "y", "global", "unknown"):
+            with self.subTest(target=target), self.assertRaisesRegex(SyntaxError, "binding resolve"):
+                checked("var global: Int = 0 " + self.program(f"let y: Int = x resolve {target} {{}} return 0"))
+        with self.assertRaisesRegex(SyntaxError, "return is not allowed"):
+            checked(self.program("resolve x + 1 { IntegerOverflow {return 888} } return 0"))
 
-    def test_latest_failed_write_only(self):
-        body = ('var y: Int = 123\ny = x + 1\ny = x + 2\n'
-                'resolve y { IntegerOverflow { y = 888 } }\nreturn y')
-        with self.assertRaisesRegex(TypecheckError, 'IntegerOverflow'):
-            checked(self.program(body))
-        result, stdout = self.public_result(self.program(body, 'IntegerOverflow') +
-                                           'print<Int>(f(9007199254740991))')
-        self.assertEqual(stdout, '888\n')
-        self.assertEqual([e.status for e in result.failure_history],
-                         [FailureStatus.UNRESOLVED, FailureStatus.RESOLVED])
-
-    def test_later_success_no_op_and_history(self):
-        result, stdout = self.public_result(self.program('var y: Int = x + 1\ny = add<Int>(1,2)\n'
-            'resolve y { IntegerOverflow { y = 888 } }\nreturn y', 'IntegerOverflow') +
-            'print<Int>(f(9007199254740991))')
-        self.assertEqual(stdout, '3\n')
-        self.assertEqual(len(result.unresolved_events), 1)
-
-    def test_argument_and_callee_direct_causes(self):
-        prefix = ('sig calculate(Int) -> Int { failure { IntegerOverflow } }\n'
-                  'func calculate(x: Int) { return x + 1 }\n')
-        for expr in ('calculate(x * x)', 'calculate(x)'):
-            source = prefix + self.program(f'var y: Int = {expr}\n'
-                'resolve y { IntegerOverflow { y = 888 } }\nreturn y') + 'print<Int>(f(9007199254740991))'
-            result, stdout = self.public_result(source)
-            self.assertEqual(stdout, '888\n')
-            self.assertEqual(len(result.failure_history), 1)
-            self.assertFalse(result.unresolved_events)
-
-    def test_unrelated_binding_and_statement(self):
-        result, stdout = self.public_result(self.program('var y: Int = x + 1\nprint<Int>(123)\n'
-            'var z: Int = x + 2\nresolve y { IntegerOverflow { y = 888 } }\nreturn y',
-            'IntegerOverflow') + 'print<Int>(f(9007199254740991))')
-        self.assertEqual(stdout, '123\n888\n')
-        self.assertEqual([e.status for e in result.failure_history],
-                         [FailureStatus.RESOLVED, FailureStatus.UNRESOLVED])
-
-    def test_nested_call_same_binding_name(self):
-        inner = self.program('var y: Int = x + 1\nresolve y { IntegerOverflow { y = 888 } }\nreturn y')
-        outer = ('sig g(Int) -> Int { failure { Never } }\nfunc g(x: Int) {\n'
-                 'var y: Int = x + 2\nprint<Int>(f(x))\n'
-                 'resolve y { IntegerOverflow { y = 777 } }\nreturn y }\n')
-        result, stdout = self.public_result(inner + outer + 'print<Int>(g(9007199254740991))')
-        self.assertEqual(stdout, '888\n777\n')
-        self.assertFalse(result.unresolved_events)
-
-    def test_thunk_creation_and_force_result(self):
-        declaration = 'sigtype CheckedInt() -> Int { failure { IntegerOverflow } }\n'
-        prefix = 'var t: Thunk<CheckedInt> = thunk(x + 1)\n'
-        result, stdout = self.public_result(declaration + self.program(prefix +
-            'resolve t { IntegerOverflow { print<Int>(1) } }\nreturn 1') + 'print<Int>(f(1))')
-        self.assertEqual(stdout, '1\n')
-        self.assertFalse(result.failure_history)
-        result, stdout = self.public_result(declaration + self.program(prefix + 'var y: Int = force(t)\n'
-            'resolve y { IntegerOverflow { y = 888 } }\nreturn y') + 'print<Int>(f(9007199254740991))')
-        self.assertEqual(stdout, '888\n')
-        self.assertFalse(result.unresolved_events)
-
-    def test_invalid_targets_and_global_access(self):
-        for prelude, target in [('', 'unknown'), ('', 'x'), ('let y: Int = x + 1\n', 'y'), ('', 'global')]:
-            with self.subTest(target=target), self.assertRaises(TypecheckError):
-                checked('var global: Int = add<Int>(1,2)\n' + self.program(prelude +
-                    f'resolve {target} {{ IntegerOverflow {{ print<Int>(1) }} }}\nreturn 1'))
-
-    def test_handler_return_remains_rejected(self):
-        with self.assertRaisesRegex(SyntaxError, 'return is not allowed'):
-            checked(self.program('var y: Int = x + 1\n'
-                'resolve y { IntegerOverflow { return 888 } }\nreturn y'))
-
-    def test_last_handler_write_must_be_failure_free(self):
-        with self.assertRaisesRegex(TypecheckError, 'IntegerOverflow'):
-            checked(self.program('var y: Int = x + 1\n'
-                'resolve y { IntegerOverflow { y = 888\ny = x + 2 } }\nreturn y'))
-
-    def test_successful_callee_pending_is_not_discharged(self):
-        prefix = ('sig pending() -> Int { failure { IntegerOverflow } }\n'
-                  'func pending() { print<Int>(add<Int>(9007199254740991,1))\nreturn 3 }\n')
-        body = ('var y: Int = pending()\n'
-                'resolve y { IntegerOverflow { y = 888 } }\nreturn y')
-        with self.assertRaisesRegex(TypecheckError, 'IntegerOverflow'):
+    def test_normal_user_result_with_pending_is_not_discharged(self):
+        prefix = f"sig pending() -> Int {{failure {{IntegerOverflow}}}} func pending() {{ add<Int>({INT_MAX},1) return 3 }} "
+        body = "resolve pending() { IntegerOverflow {print<Int>(999)} } return 3"
+        with self.assertRaisesRegex(TypecheckError, "IntegerOverflow"):
             checked(prefix + self.program(body))
-        result, stdout = self.public_result(prefix + self.program(body, 'IntegerOverflow') + 'print<Int>(f(1))')
-        self.assertEqual(stdout, '3\n')
-        self.assertEqual(len(result.unresolved_events), 1)
+        _, ctx, out = recorded(checked(prefix + self.program(body, "IntegerOverflow") + "print<Int>(f(1))")[0])
+        self.assertEqual(out, "3\n")
+        self.assertEqual(ctx.unresolved_pending(1), (1,))
 
-    def test_generic_conditional_failures_recovered(self):
-        source = ('sig safe<T>(T,T) -> T { require T guarantees Addable failure { Never } }\n'
-                  'func safe(a: T,b: T) { var y: T = a + b\n'
-                  'resolve y { IntegerOverflow { y = a }\nStringOverflow { y = a } FloatOverflow { y = b } }\nreturn y }\n')
-        result, stdout = self.public_result(source + 'print<Int>(safe<Int>(9007199254740991,1))\nprint<Float>(safe<Float>(1e308,1e308))')
-        self.assertEqual(stdout, '9007199254740991\n1e+308\n')
-        self.assertFalse(result.unresolved_events)
+    def test_generic_conditional_failures_handled_for_each_concrete_call(self):
+        source = ("sig safe<T>(T,T) -> Unit { require T guarantees Addable failure {Never} } "
+                  "func safe(a: T,b: T) { resolve a + b { IntegerOverflow { print<Int>(1) } "
+                  "FloatOverflow { print<Int>(2) } StringOverflow {} } } ")
+        _, ctx, out = recorded(checked(source + f"safe<Int>({INT_MAX},1) safe<Float>(1e308,1e308)")[0])
+        self.assertEqual(out, "1\n2\n")
+        self.assertEqual([e.failure_id.value for e in ctx.failure_history], ["IntegerOverflow", "FloatOverflow"])
+        self.assertFalse(ctx.unresolved_pending(1))
 
-    def test_failureset_is_individual_events(self):
-        source = ('failureset Arithmetic { DivideByZero, FloatOverflow, FloatUnderflow }\n'
-                  'sig quotient() -> Float { failure { Arithmetic } }\n'
-                  'func quotient() { return div(1.0,0.0) }\n')
-        result, stdout = self.public_result(source + self.program('var y: Float = quotient()\n'
-            'resolve y { DivideByZero { y = 0.0 }\nFloatOverflow { y = 1.0 } FloatUnderflow { y = 0.0 } }\nreturn y', ret='Float') +
-            'print<Float>(f(1))')
-        self.assertEqual(stdout, '0.0\n')
-        self.assertFalse(result.unresolved_events)
-
-    def test_handler_independent_failure_remains_outward(self):
-        body = ('var y: Int = x + 1\nresolve y { IntegerOverflow {\n'
-                'print<Float>(div(1.0,0.0))\ny = 888 } }\nreturn y')
-        checked(self.program(body, 'DivideByZero, FloatOverflow, FloatUnderflow'))
-        with self.assertRaisesRegex(TypecheckError, 'DivideByZero'):
-            checked(self.program(body))
-
-    def test_pure_latest_write_skips_handler(self):
-        result, stdout = self.public_result(self.program('var y: Int = x + 1\ny = 123\n'
-            'resolve y { IntegerOverflow { y = 888 } }\nreturn y', 'IntegerOverflow') +
-            'print<Int>(f(9007199254740991))')
-        self.assertEqual(stdout, '123\n')
-        self.assertEqual(len(result.unresolved_events), 1)
-
-    def test_initializer_without_recovery_keeps_event(self):
-        result, stdout = self.public_result(self.program('var y: Int = x + 1\n'
-            'resolve y { IntegerOverflow { print<Int>(999) } }\nreturn 3', 'IntegerOverflow') +
-            'print<Int>(f(9007199254740991))')
-        self.assertEqual(stdout, '999\n3\n')
-        self.assertEqual(len(result.unresolved_events), 1)
-
-    def test_assignment_cause_excludes_callee_pending(self):
-        prefix = ('sig pending() -> Int { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
-                  'func pending() { print<Float>(div(1.0,0.0))\nreturn 3 }\n')
-        body = ('var y: Int = 123\ny = add<Int>(pending(),add<Int>(x,1))\n'
-                'resolve y { DivideByZero { y = 999 }\nIntegerOverflow { y = 888 } }\nreturn y')
-        result, stdout = self.public_result(prefix + self.program(body,
-            'DivideByZero, FloatOverflow, FloatUnderflow, IntegerOverflow') + 'print<Int>(f(9007199254740991))')
-        self.assertEqual(stdout, '888\n')
-        self.assertEqual([e.status for e in result.failure_history],
-                         [FailureStatus.UNRESOLVED, FailureStatus.RESOLVED])
-
-    def test_metadata_is_keyed_by_distinct_calls(self):
-        source = self.program('var y: Int = x + 1\n'
-            'resolve y { IntegerOverflow { y = 888 } }\nreturn y')
-        _, context, stdout = self.run_source(source + 'print<Int>(f(9007199254740991))\nprint<Int>(f(1))')
-        writes = [(key, write) for key, write in context._binding_writes.items() if key[1] == 'y']
-        self.assertEqual(len(writes), 2)
-        self.assertNotEqual(writes[0][0][0], writes[1][0][0])
-        self.assertTrue(all(not write.cause_event_ids for _, write in writes))
-        self.assertEqual(stdout, '888\n2\n')
-
-    def test_latest_assignment_replaces_initializer_eligibility(self):
-        with self.assertRaisesRegex(TypecheckError, 'latest write'):
-            checked(self.program('var y: Float = div(1.0,0.0)\ny = mul<Float>(1e308,1e308)\n'
-                'resolve y { DivideByZero { y = 0.0 } }\nreturn y', 'FloatOverflow', 'Float'))
+    def test_handler_failure_does_not_extend_target_eligibility(self):
+        with self.assertRaisesRegex(TypecheckError, "no declared or inferred DivideByZero"):
+            checked(self.program("resolve x + 1 { IntegerOverflow {div(1.0,0.0)} DivideByZero {} } return 0"))

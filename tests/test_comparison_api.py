@@ -152,13 +152,15 @@ class ComparisonApiTests(unittest.TestCase):
             cmp = Mock()
             with patch.dict(BUILTINS, {'core.float.cmp': cmp, 'core.float.eq': cmp}), patch(
                     'ginger.runtime.builtin_bridge.project_comparison', wraps=project_comparison) as projection:
-                result = self.evaluate(f'var x: Bool = {name}<Float>(div(1.0,0.0),1.0)\n'
-                                       'resolve x { DivideByZero { x = eq<String>("a","a") } }')
+                result = self.evaluate(f'var x: Bool = resolve {name}<Float>(div(1.0,0.0),1.0) '
+                                       '{ DivideByZero { return eq<String>("a","a") } }')
             cmp.assert_not_called()
             projection.assert_not_called()
             self.assertEqual(len(result.failure_history), 1)
             self.assertEqual(result.failure_history[0].failure_id, FailureId.DivideByZero)
-            self.assertEqual(result.unresolved_events, ())
+            self.assertEqual(result.unresolved_events, result.failure_history)
+            self.assertEqual(result.missing_value_error.cause_event_id, 1)
+            self.assertNotIn('x', result.environment)
             self.assertIsNone(result.contract_violation)
 
     def test_cmp_failure_never_projects_or_creates_bool(self):
@@ -331,10 +333,10 @@ class ComparisonApiTests(unittest.TestCase):
                         checked(source)
                     source = source.replace('IOErr when U in BoundedArithmetic', 'IOErr')
                     with patch.dict(BUILTINS, {'core.float.cmp': Mock(side_effect=RaisedFailure(FailureId.IOErr))}):
-                        result = self.evaluate(source + 'sigtype Saved() -> Bool { failure { IOErr } } '
+                        recovered = source.replace('return eq<U>(a,b)', 'return resolve eq<U>(a,b) { IOErr { return eq<String>("a","a") } }')
+                        result = self.evaluate(recovered + 'sigtype Saved() -> Bool { failure { IOErr } } '
                                                'let t: Thunk<Saved> = thunk(same<Float>(1.0,2.0)) '
-                                               'var x: Bool = force(t) '
-                                               'resolve x { IOErr { x = eq<String>("a","a") } }')
+                                               'var x: Bool = force(t) ')
                     self.assertIsNone(result.contract_violation)
                     self.assertEqual([e.failure_id for e in result.failure_history], [FailureId.IOErr])
                     self.assertEqual(result.unresolved_events, ())
@@ -649,11 +651,11 @@ class ComparisonApiTests(unittest.TestCase):
                     .replace('Candidates { Int, String }', 'Candidates { String }'))
             with self.assertRaisesRegex(TypecheckError, 'undeclared failures: IOErr'):
                 checked(source.replace('V in OnlyInt', 'V in Strings'))
-            saved = source + 'let t: Thunk<Saved<Int>> = thunk(outer<Int>(1,2)) '
+            recovered = source.replace('return eq<U>(a,b)', 'return resolve eq<U>(a,b) { IOErr { return eq<String>("a","a") } }')
+            saved = recovered + 'let t: Thunk<Saved<Int>> = thunk(outer<Int>(1,2)) '
             self.evaluate(saved)
             compare.assert_not_called()
             result = self.evaluate(saved + 'var x: Bool = force(t) '
-                                   'resolve x { IOErr { x = eq<String>("a","a") } } '
                                    'var y: Bool = outer<String>("a","b")')
             compare.assert_called_once()
             self.assertIsNone(result.contract_violation)
@@ -695,9 +697,9 @@ class ComparisonApiTests(unittest.TestCase):
                           'func relay(a: V,b: V) { return same<V>(a,b) } ')
                 with self.assertRaisesRegex(TypecheckError, 'IOErr'):
                     checked(source.replace('IOErr when U in BoundedArithmetic', 'Never'))
-                result = self.evaluate(source + 'let t: Thunk<Saved<Int>> = thunk(relay<Int>(1,2)) '
+                recovered = source.replace('return eq<U>(a,b)', 'return resolve eq<U>(a,b) { IOErr { return eq<String>("a","a") } }')
+                result = self.evaluate(recovered + 'let t: Thunk<Saved<Int>> = thunk(relay<Int>(1,2)) '
                                        'var x: Bool = force(t) '
-                                       'resolve x { IOErr { x = eq<String>("a","a") } } '
                                        'let u: Thunk<Saved<Float>> = thunk(relay<Float>(1.0,2.0)) '
                                        'var y: Bool = force(u)')
                 self.assertIsNone(result.contract_violation)
@@ -734,11 +736,12 @@ class ComparisonApiTests(unittest.TestCase):
                 checked(f'typegroup Floats {{ Float }} sig safe<U>(U,U) -> {ret} '
                         f'{{ require U guarantees Ord require U in Floats }} '
                         f'func safe(a: U,b: U) {{ return {name}<U>(a,b) }}')
-                saved = source + 'let t: Thunk<Saved<Int>> = thunk(outer<Int>(1,2)) '
+                recovered = source.replace(f'return {name}<U>(a,b)',
+                    f'return resolve {name}<U>(a,b) {{ IOErr {{ return fallback() }} }}')
+                saved = recovered + 'let t: Thunk<Saved<Int>> = thunk(outer<Int>(1,2)) '
                 self.evaluate(saved)
                 compare.assert_not_called()
                 result = self.evaluate(saved + f'var x: {ret} = force(t) '
-                                       'resolve x { IOErr { x = fallback() } } '
                                        'let u: Thunk<Saved<Float>> = thunk(outer<Float>(1.0,2.0)) '
                                        f'var y: {ret} = force(u)')
                 compare.assert_called_once()

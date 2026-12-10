@@ -12,6 +12,8 @@ from .value_origin import ValueOrigin
 from ginger.core.failure_spec import FailureId, FailureSet
 
 
+from ginger.errors import MissingValueError
+
 @dataclass(frozen=True)
 class Value:
     """A successfully produced value, including None for Ginger Unit."""
@@ -92,6 +94,8 @@ class ExecutionResult:
     value_flow_steps: tuple[ValueFlowStep, ...] = field(default=(), compare=False)
     value_recoveries: tuple[ValueRecovery, ...] = field(default=(), compare=False)
     failure_inputs: tuple[FailureInput, ...] = field(default=(), compare=False)
+
+    missing_value_error: MissingValueError | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "environment", MappingProxyType(dict(self.environment)))

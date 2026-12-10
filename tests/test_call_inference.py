@@ -100,9 +100,10 @@ class CallInferenceTests(unittest.TestCase):
         with self.assertRaisesRegex(TypecheckError, "type mismatch: expected TypeRef\\(name='Int'.*got TypeRef\\(name='Float'"):
             checked('var x: Int = add<Float>(1,2.0)')
         program, _ = checked(f'var x: Float = add<Int>({INT_MAX},1)')
-        env, context, _ = recorded(program)
-        self.assertIsInstance(env['x'], UninitializedBinding)
-        self.assertEqual(context.failure_history[0].failure_id, FailureId.IntegerOverflow)
+        result = eval_program(program)
+        self.assertNotIn('x', result.environment)
+        self.assertEqual(result.missing_value_error.cause_event_id, 1)
+        self.assertEqual(result.failure_history[0].failure_id, FailureId.IntegerOverflow)
 
     def test_unresolved_variables_not_filled_from_any_outer_boundary(self):
         for declaration, call in [('sig make<T>() -> T {}', 'make()'),
@@ -192,14 +193,14 @@ class CallInferenceTests(unittest.TestCase):
         self.assertEqual(output(checked(source)[0]), '1.0\n2.0\n')
 
     def test_integer_overflow_effect_and_resolve_eligibility(self):
-        program, diags = checked(f'var x: Int = {INT_MAX}\nvar y: Int = add<Int>(x,1)\n'
-                                 'resolve y { IntegerOverflow { y = 0\nprint<Int>(999) } }')
+        program, diags = checked(f'var x: Int = {INT_MAX}\nresolve add<Int>(x,1) '
+                                 '{ IntegerOverflow { print<Int>(999) } }')
         self.assertEqual(diags.items, [])
         self.assertEqual(output(program), '999\n')
         for args in ['1.0,2.0', '1,2.0', '1.0,2']:
-            with self.assertRaisesRegex(TypecheckError, 'latest write.*no declared or inferred'):
-                checked(f'var x: Float = add<Float>({args})\n'
-                        'resolve x { IntegerOverflow { x = 0\nprint<Int>(999) } }')
+            with self.assertRaisesRegex(TypecheckError, 'target expression has no declared or inferred'):
+                checked(f'resolve add<Float>({args}) '
+                        '{ IntegerOverflow { print<Int>(999) } }')
         program, syms, bindings, _ = self.annotated('print<Float>(add<Float>(add<Int>(1,2),3.0))')
         outer = program.items[0].expr.args[0].expr
         self.assertEqual(syms.resolved_calls[id(outer)].implementation, 'core.float.add')

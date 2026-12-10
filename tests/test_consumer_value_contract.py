@@ -168,10 +168,10 @@ class ConsumerValueContractTests(unittest.TestCase):
 
     def test_resolve_recovery_preserves_failure_and_uninitialized_binding(self):
         result = self.corrupt('Float','1.0',float('nan'),
-                             'var y: Float = div(1.0,0.0)\n'
-                             'resolve y { DivideByZero { y = x } }')
+                             'var y: Float = resolve div(1.0,0.0) '
+                             '{ DivideByZero { return x } }')
         self.assertEqual(result.value_contract_violation.reason, 'non_finite')
-        self.assertIsInstance(result.environment['y'], evaluator.UninitializedBinding)
+        self.assertNotIn('y', result.environment)
         self.assertEqual(len(result.failure_history), 1)
         self.assertEqual(result.failure_history[0].status.value, 'unresolved')
 

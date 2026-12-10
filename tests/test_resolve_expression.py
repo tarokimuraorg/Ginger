@@ -1,6 +1,7 @@
 import unittest
 
-from ginger.errors import TypecheckError
+from ginger.pipeline import run
+from ginger.errors import MissingValueError, TypecheckError
 from ginger.eval import _eval_program_with_context, UninitializedBinding
 from ginger.runtime.context import RuntimeContext
 from ginger.runtime.failures import FailureStatus
@@ -69,8 +70,7 @@ class ResolveExpressionTests(unittest.TestCase):
     def test_local_statement_recovery(self):
         env, context, _ = self.run_source("""
             let z: Float = resolve div(1.0,0.0) { DivideByZero {
-                var a: Float = div(2.0,0.0)
-                resolve a { DivideByZero { a = 3.0 } }
+                var a: Float = resolve div(2.0,0.0) { DivideByZero { return 3.0 } }
                 return a
             } }
         """)
@@ -82,24 +82,25 @@ class ResolveExpressionTests(unittest.TestCase):
         program, _ = checked("let z: Float = resolve div(1.0,0.0) { DivideByZero { "
                              "let a: Float = div(2.0,0.0) return a } }")
         context = RuntimeContext()
-        env = _eval_program_with_context(program, context, {})
-        self.assertEqual(env["z"].cause_event_id, 2)
+        env = {}
+        with self.assertRaises(MissingValueError) as raised:
+            _eval_program_with_context(program, context, env)
+        self.assertNotIn("z", env)
+        self.assertEqual(raised.exception.cause_event_id, 2)
         self.assertEqual([e.status for e in context.failure_history], [FailureStatus.UNRESOLVED] * 2)
         self.assertEqual(context.get_event(2).caused_by, 1)
 
     def test_failed_return_preserves_both_events(self):
-        env, context, out = self.run_source('var x: Float = resolve div(1.0,0.0) {\n'
-            'DivideByZero { return div(2.0,0.0)\nprint<Int>(999) } }\nprint<Int>(4)')
-        self.assertEqual(out, '4\n')
-        self.assertEqual(env['x'].related_event_ids, (1, 2))
-        self.assertEqual(env['x'].cause_event_id, 2)
-        self.assertEqual(context.get_event(2).caused_by, 1)
-        self.assertTrue(all(e.status is FailureStatus.UNRESOLVED for e in context.failure_history))
+        result = run('var x: Float = resolve div(1.0,0.0) { DivideByZero { return div(2.0,0.0) } }')
+        self.assertNotIn('x', result.environment)
+        self.assertEqual(result.missing_value_error.cause_event_id, 2)
+        self.assertEqual([e.caused_by for e in result.unresolved_events], [None, 1])
 
     def test_missing_handler(self):
-        env, context, _ = self.run_source('let x: Float = resolve div(1.0,0.0) {}')
-        self.assertIsInstance(env['x'], UninitializedBinding)
-        self.assertEqual(context.get_event(1).status, FailureStatus.UNRESOLVED)
+        result = run('let x: Float = resolve div(1.0,0.0) {}')
+        self.assertNotIn('x', result.environment)
+        self.assertEqual(result.missing_value_error.cause_event_id, 1)
+        self.assertEqual(result.failure_history[0].status, FailureStatus.UNRESOLVED)
 
     def test_nested_return_and_function_argument(self):
         source = '''sig calculate() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }
@@ -134,11 +135,9 @@ print<Float>(add<Float>(calculate(), resolve div(1.0,0.0) { DivideByZero { retur
             with self.assertRaisesRegex(TypecheckError, missing):
                 checked(f'sig f() -> Float {{ failure {{ {failures} }} }}\nfunc f() {{ {body} }}')
 
-    def test_read_of_missing_value_can_be_resolved(self):
-        env, ctx, _ = self.run_source('var x: Float = div(1.0,0.0)\n'
-                'let y: Float = resolve x { DivideByZero { return 0.0 } }')
-        self.assertEqual(env['y'].value, 0.0)
-        self.assertEqual(ctx.get_event(1).status, FailureStatus.RESOLVED)
+    def test_binding_cannot_be_target_of_expression_resolve(self):
+        with self.assertRaisesRegex(SyntaxError, "binding resolve"):
+            checked('var x: Float = 1.0 let y: Float = resolve x { DivideByZero { return 0.0 } }')
 
     def test_thunk_and_function_return_in_handler(self):
         _, context, out = self.run_source('sigtype DeferredDivision() -> Float { failure { DivideByZero,FloatOverflow,FloatUnderflow } }\nsig f() -> Float { failure { Never } }\n'
@@ -150,7 +149,7 @@ print<Float>(add<Float>(calculate(), resolve div(1.0,0.0) { DivideByZero { retur
 
     def test_independent_handler_failure_does_not_prevent_recovery(self):
         _, context, out = self.run_source('print<Float>(resolve div(1.0,0.0) { DivideByZero {\n'
-            'print<Float>(div(2.0,0.0))\nreturn 5.0 } })')
+            'div(2.0,0.0)\nreturn 5.0 } })')
         self.assertEqual(out, '5.0\n')
         self.assertEqual([e.status for e in context.failure_history],
                          [FailureStatus.RESOLVED, FailureStatus.UNRESOLVED])
@@ -158,7 +157,7 @@ print<Float>(add<Float>(calculate(), resolve div(1.0,0.0) { DivideByZero { retur
 
     def test_prior_pending_is_not_resolved(self):
         _, context, out = self.run_source('sig f() -> Float { failure { DivideByZero,FloatOverflow,FloatUnderflow } }\n'
-            'func f() { print<Float>(div(2.0,0.0))\nreturn 1.0 }\n'
+            'func f() { div(2.0,0.0)\nreturn 1.0 }\n'
             'print<Float>(resolve div(f(),0.0) { DivideByZero { return 9.0 } })')
         self.assertEqual(out, '9.0\n')
         self.assertEqual([e.status for e in context.failure_history],

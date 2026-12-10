@@ -28,51 +28,15 @@ sig calculate(Float, Float) -> Float {
     failure { CalculationFailure }
 }
 
-func calculate(a:Float,b:Float) {
-    return div(a, b)
-}
-
-// 引数を指定していないためエラー
-//var result: Float = calculate()
-
-var result: Float = calculate(1,0)
-
-resolve result {
-
-    DivideByZero {
-        result = 0
-    }
-    FloatOverflow {
-        result = 1
-    }
-    FloatUnderflow {
-        result = 0
-    }
-    IOErr {
-        result = 2
+func calculate(a: Float, b: Float) {
+    return resolve div(a,b) {
+        DivideByZero { return 0 }
     }
 }
 
-print<Float>(result)
-
+print<Float>(calculate(1,0))
 let x: Float = 1e308
-
-result = calculate(mul<Float>(x,x),1)
-
-resolve result {
-
-    DivideByZero {
-        result = 0
-    }
-    FloatOverflow {
-        result = 1
-    }
-    FloatUnderflow {
-        result = 0
-    }
-    IOErr {
-        result = 2
-    }
+let product: Float = resolve mul<Float>(x,x) {
+    FloatOverflow { return 1 }
 }
-
-print<Float>(result)
+print<Float>(calculate(product,1))

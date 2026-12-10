@@ -120,8 +120,6 @@ class CausalDiagnosticTests(unittest.TestCase):
             result.explain_incomplete(2)
 
     def test_uninitialized_read_propagates_causal_missing_value(self):
-        # Since PR #108, a missing binding propagates NoValue instead of
-        # throwing EvalError. The graph must keep the exact cause and route.
         source = """
 sig f() -> Float {
     failure { DivideByZero, FloatOverflow, FloatUnderflow }
@@ -135,14 +133,12 @@ var result: Float = f()
         result = run(source)
         self.assertIsNone(result.contract_violation)
         self.assertEqual(len(result.failure_history), 1)
-        # The local write, the missing return, and the caller's binding
-        # are separate incomplete observations of the same failure event.
-        self.assertEqual(len(result.incomplete_statements), 3)
+        self.assertEqual(len(result.incomplete_statements), 1)
         self.assertEqual(result.failed_value_uses, ())
-        trace = result.explain_incomplete(3)
+        trace = result.explain_incomplete(1)
         self.assertIn("Failure #1: DivideByZero", trace)
         self.assertIn("Call path: <program> -> f", trace)
-        self.assertIn("binding_read: x", trace)
+        self.assertIn("binding_write: x", trace)
         self.assertIn("Missing-value route:", trace)
         self.assertNotIn("IntegerOverflow", trace)
 
@@ -167,7 +163,7 @@ var result: Float = f()
         self.assertIn("Failure #1: IntegerOverflow", stream.getvalue())
         self.assertIn("Call path: unsafe", stream.getvalue())
 
-    def test_cli_missing_value_read_is_nonfatal(self):
+    def test_cli_missing_initializer_is_fatal(self):
         import io
         import tempfile
         from contextlib import redirect_stderr
@@ -182,11 +178,11 @@ var result: Float = f()
             stream = io.StringIO()
             with patch("sys.argv", ["ginger", "run", str(path)]), redirect_stderr(stream):
                 status = main()
-        # NoValue is nonfatal; diagnostic traces remain accessible through
-        # ExecutionResult, not as a fabricated fatal CLI read error.
-        self.assertEqual(status, 0)
+        self.assertEqual(status, 1)
+        self.assertIn("MissingValueError", stream.getvalue())
+        self.assertNotIn("Traceback", stream.getvalue())
         self.assertNotIn("uninitialized binding", stream.getvalue())
-        self.assertIn("Failure #1: DivideByZero", run(source).explain_incomplete(2))
+        self.assertIn("Failure #1: DivideByZero", run(source).explain_incomplete(1))
 
     def test_handler_context_diagnostic_does_not_claim_causation(self):
         context = RuntimeContext()
@@ -208,37 +204,17 @@ var result: Float = f()
 
 class SourceAwareCausalTraceTests(unittest.TestCase):
     def test_missing_value_read_links_origin_and_transit_by_source_position(self):
-        from ginger.eval import _eval_program_with_context
-        from ginger.pipeline import compile
-
         source = "var x: Float = div(1.0, 0.0)\nprint<Float>(x)"
-        context = RuntimeContext()
-        environment = _eval_program_with_context(compile(source), context, {})
-        self.assertEqual(context.failed_value_uses, ())
-        reads = [step for step in context.value_flow_steps
-                 if step.kind == "binding_read" and step.label == "x"]
-        self.assertEqual(len(reads), 1)
-        read, = reads
-        self.assertEqual(read.source_pos, source.rindex("x)"))
-        self.assertEqual(read.failure_event_id, 1)
-        self.assertIsNotNone(read.previous_step_id)
-
-        graph = context.causal_graph
-        self.assertIn(
-            CausalEdge(f"flow:{read.previous_step_id}",
-                       f"flow:{read.step_id}", "propagates_to"),
-            graph.edges)
-        self.assertIn(
-            CausalEdge("call:1", f"flow:{read.step_id}", "observes_flow"),
-            graph.edges)
-        result = ExecutionResult.from_context(environment, context)
-        trace = result.explain_incomplete(2)
-        self.assertIn("Origin source: line 1, column 16:", trace)
-        self.assertIn("binding_read: x", trace)
-        self.assertIn("line 2, column 14:", trace)
-        self.assertIn("Missing-value route:", trace)
-        self.assertIn('line 1, column 16:', graph.to_dot())
-        self.assertIn('line 2, column 14:', graph.to_dot())
+        result = run(source)
+        error = result.missing_value_error
+        self.assertEqual((error.use_pos, error.cause_pos), (0, source.index("div")))
+        self.assertEqual(error.cause_event_id, 1)
+        origin, use = result.value_flow_steps
+        self.assertEqual(use.kind, "binding_write")
+        self.assertIn(CausalEdge(f"flow:{origin.step_id}", f"flow:{use.step_id}", "propagates_to"),
+                      result.causal_graph.edges)
+        self.assertEqual(result.failed_value_uses, ())
+        self.assertNotIn("x", result.environment)
 
     def test_operator_lowering_keeps_exact_source_operator_position(self):
         source = "var x: Float = 1.0 / 0.0"
@@ -252,7 +228,7 @@ class SourceAwareCausalTraceTests(unittest.TestCase):
     def test_nested_calls_and_repeated_executions_retain_distinct_locations(self):
         source = """
 sig risky() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }
-func risky() { return div(1.0,0.0) }
+func risky() { div(1.0,0.0) return 1.0 }
 var a: Float = risky()
 var b: Float = risky()
 """
@@ -267,10 +243,10 @@ var b: Float = risky()
             ["<program>", "risky"])
         self.assertNotEqual(
             graph.call_path(1)[-2].node_id, graph.call_path(2)[-2].node_id)
-        self.assertIn("Origin source: line 3, column 23:", result.explain_failure(1))
-        self.assertIn("Origin source: line 3, column 23:", result.explain_failure(2))
-        self.assertIn("Value source: line 4, column 1:", result.explain_incomplete(2))
-        self.assertIn("Value source: line 5, column 1:", result.explain_incomplete(4))
+        self.assertIn("Origin source: line 3, column 16:", result.explain_failure(1))
+        self.assertIn("Origin source: line 3, column 16:", result.explain_failure(2))
+        self.assertIn("Value source: line 3, column 16:", result.explain_incomplete(1))
+        self.assertIn("Value source: line 3, column 16:", result.explain_incomplete(2))
 
     def test_source_locations_do_not_change_failure_event_semantic_equality(self):
         left = run("var x: Float = div(1.0,0.0)")
@@ -394,30 +370,30 @@ var x: Float = relay(div(1.0, 0.0))
         kinds = [step.kind for step in result.value_flow_steps]
         self.assertEqual(
             kinds,
-            ["builtin_result", "argument", "parameter", "parameter_read",
-             "return", "function_result", "call_result", "binding_write"])
+            ["builtin_result", "argument"])
         graph = result.causal_graph
         self.assertEqual(
             [node.label for node in graph.flow_path(len(kinds))],
             [f"{step.kind}: {step.label}" for step in result.value_flow_steps])
-        self.assertIn("parameter: p", result.explain_incomplete(2))
-        self.assertIn("call_result: relay", result.explain_incomplete(2))
+        self.assertEqual(result.missing_value_error.cause_event_id, 1)
+        self.assertEqual(len(result.call_frames), 1)
 
     def test_skipped_builtin_does_not_run_after_missing_argument(self):
         result = run("var x: Float = add<Float>(div(1.0,0.0), 2.0)")
         self.assertEqual(len(result.failure_history), 1)
         self.assertEqual(
             [step.kind for step in result.value_flow_steps],
-            ["builtin_result", "skipped_builtin", "binding_write"])
-        self.assertIn("skipped_builtin: add", result.explain_incomplete(1))
+            ["builtin_result", "argument"])
+        self.assertEqual(result.value_flow_steps[-1].label, "add")
+        self.assertEqual(result.missing_value_error.cause_event_id, 1)
 
     def test_missing_read_trace_includes_missing_value_route(self):
         result = run("var x: Float = div(1.0,0.0)\nprint<Float>(x)")
-        text = result.explain_incomplete(2)
+        text = result.explain_incomplete(1)
         self.assertIn("Missing-value route:", text)
         self.assertIn("builtin_result: div", text)
         self.assertIn("binding_write: x", text)
-        self.assertIn("binding_read: x", text)
+        self.assertNotIn("binding_read: x", text)
 
     def test_expression_resolve_records_only_replacement_value(self):
         result = run("""var x: Float = resolve div(1.0,0.0) {
@@ -439,23 +415,21 @@ var x: Float = relay(div(1.0, 0.0))
             result.explain_recovery(2)
 
     def test_binding_resolve_records_only_successful_replacement(self):
-        result = run("""var x: Float = div(1.0,0.0)
-resolve x { DivideByZero { x = 5.0 } }""")
+        result = run("""var x: Float = resolve div(1.0,0.0) { DivideByZero { return 5.0 } }""")
         self.assertEqual(result.failure_history[0].status, FailureStatus.RESOLVED)
         self.assertEqual(len(result.value_recoveries), 1)
-        self.assertEqual(result.value_recoveries[0].kind, "binding")
+        self.assertEqual(result.value_recoveries[0].kind, "expression")
         graph = result.causal_graph
         self.assertIn(
-            CausalEdge("flow:2", "recovery:1", "replaced_by"), graph.edges)
-        self.assertIn("Resolve source: line 2, column 1", result.explain_recovery(1))
+            CausalEdge("flow:1", "recovery:1", "replaced_by"), graph.edges)
+        self.assertIn("Resolve source: line 1, column 16", result.explain_recovery(1))
 
     def test_binding_recovery_records_only_original_event_with_valid_final_value(self):
         # A failure originating in the handler remains independent even when
         # the last write to the recovered binding is a valid value.
-        result = run("""var x: Float = div(1.0,0.0)
-resolve x { DivideByZero {
-    x = div(2.0,0.0)
-    x = 5.0
+        result = run("""var x: Float = resolve div(1.0,0.0) { DivideByZero {
+    div(2.0,0.0)
+    return 5.0
 } }""")
         self.assertEqual(
             [event.status for event in result.failure_history],
@@ -471,11 +445,9 @@ resolve x { DivideByZero {
             graph.edges)
 
     def test_transient_success_before_final_novalue_is_not_recovery(self):
-        # PR #108: final binding state, not successful-write count, decides.
-        result = run("""var x: Float = div(1.0,0.0)
-resolve x { DivideByZero {
-    x = 5.0
-    x = div(2.0,0.0)
+        result = run("""var x: Float = resolve div(1.0,0.0) { DivideByZero {
+    let provisional: Float = 5.0
+    return div(provisional,0.0)
 } }""")
         self.assertEqual(
             [event.status for event in result.failure_history],
@@ -518,10 +490,9 @@ resolve x { DivideByZero {
             ["builtin_result", "resolve_unhandled", "binding_write"])
 
     def test_unrecovered_statement_handler_does_not_record_recovery(self):
-        result = run("""var x: Float = div(1.0,0.0)
-resolve x { DivideByZero { print<Int>(1) } }""")
+        result = run("""resolve div(1.0,0.0) { DivideByZero { print<Int>(1) } }""")
         self.assertEqual(result.value_recoveries, ())
-        self.assertEqual(result.failure_history[0].status, FailureStatus.UNRESOLVED)
+        self.assertEqual(result.failure_history[0].status, FailureStatus.RESOLVED)
 
     def test_unrelated_successful_return_is_not_labelled_as_missing_value(self):
         source = """
@@ -536,7 +507,7 @@ var x: Float = ignore(div(1.0, 0.0))
         self.assertEqual(result.failure_history[0].status, FailureStatus.UNRESOLVED)
         self.assertEqual(
             [step.kind for step in result.value_flow_steps],
-            ["builtin_result", "argument", "parameter"])
+            ["builtin_result", "argument"])
         self.assertEqual(result.incomplete_statements, ())
         self.assertEqual(result.value_recoveries, ())
         self.assertFalse(any(
@@ -585,7 +556,7 @@ var b: Float = div(a,0.0)"""
         source = """sig risky(Float) -> Float {
     failure { DivideByZero, FloatOverflow, FloatUnderflow }
 }
-func risky(p: Float) { return div(p, 0.0) }
+func risky(p: Float) { div(p, 0.0) return p }
 var a: Float = 1.0
 var b: Float = risky(a)
 var c: Float = risky(a)"""
@@ -664,8 +635,8 @@ var c: Float = div(b, 0.0)"""
 func make(p: Float) { return add<Float>(p, 1.0) }
 var a: Float = make(1.0)
 var b: Float = make(2.0)
-var x: Float = div(a,0.0)
-var y: Float = div(b,0.0)"""
+div(a,0.0)
+div(b,0.0)"""
         result = run(source)
         self.assertEqual(len(result.failure_history), 2)
         left = result.failure_inputs[0].value_origin
