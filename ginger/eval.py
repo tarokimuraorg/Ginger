@@ -408,8 +408,25 @@ def eval_user_func(fname: str, args: list[Value], syms, caller_env: Dict[str, Bi
                 EvalResult(result.value_result, ids, result.cause_event_id,
                            result.flow_id, value_origin=result.value_origin),
                 "function_result", fname, source_pos=frame.source_pos)
+        except MissingValueError:
+            context.validate_function_exit(frame.call_id)
+            raise
         finally:
             _statement_scope.reset(token)
+
+
+def validate_force_failures(context, first_event_id, contracts):
+    for contract in contracts:
+        for event in context.failure_history:
+            if event.event_id < first_event_id:
+                continue
+            if event.status is FailureStatus.UNRESOLVED and event.failure_id not in contract:
+                context.fail_contract(
+                    failure_id=event.failure_id, origin=event.origin,
+                    violating_call_id=context.current_call_id,
+                    violating_function_or_builtin="force",
+                    declared_contract=contract, boundary_kind="thunk",
+                    event_id=event.event_id)
 
 
 def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dict[str, Binding]] = None):
@@ -435,22 +452,13 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
                                 boundary="force_argument", implementation="force")
         context = _active_runtime.get()
         first_event_id = context.next_event_id
-        forced = eval_expr(v.expr, v.env, syms, v.outer)
-        # The latent effect describes failures produced by this evaluation.
-        # A captured NoValue carries its existing cause across force.
-        event_ids = tuple(event.event_id for event in context.failure_history
-                          if event.event_id >= first_event_id)
-        public_contract = expression_type(expr.args[0].expr, env, syms, outer).latent_failures
-        for contract in (v.potential_failure_contract, public_contract):
-            for event_id in event_ids:
-                event = context.get_event(event_id)
-                if event.status is FailureStatus.UNRESOLVED and event.failure_id not in contract:
-                    context.fail_contract(
-                        failure_id=event.failure_id, origin=event.origin,
-                        violating_call_id=context.current_call_id,
-                        violating_function_or_builtin="force",
-                        declared_contract=contract, boundary_kind="thunk",
-                        event_id=event_id)
+        contracts = (v.potential_failure_contract, thunk_type.latent_failures)
+        try:
+            forced = eval_expr(v.expr, v.env, syms, v.outer)
+        except MissingValueError:
+            validate_force_failures(context, first_event_id, contracts)
+            raise
+        validate_force_failures(context, first_event_id, contracts)
         if isinstance(forced.value_result, ProducedValue):
             try:
                 validate_runtime_value(
