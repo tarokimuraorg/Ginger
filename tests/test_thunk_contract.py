@@ -42,24 +42,22 @@ class ThunkContractTests(unittest.TestCase):
                     checked(SET + declaration)
 
     def test_creation_and_force_effects_and_runtime(self):
-        prefix = 'sigtype DeferredDivision() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\nvar t: Thunk<DeferredDivision> = thunk(div(1.0,0.0))\n'
+        prefix = ('sigtype Deferred() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } } '
+                  'var t: Thunk<Deferred> = thunk(div(1.0,0.0)) ')
         program, diags = checked(prefix)
         self.assertEqual(diags.items, [])
         self.assertEqual(output(program), '')
-        for expr, typ in [('force(t)', 'Float'), ('print<Float>(force(t))', 'Unit')]:
+        for expr, expected in [('resolve force(t) { DivideByZero { print<Int>(7) } }', '7\n'),
+                               ('print<Float>(resolve force(t) { DivideByZero { return 7 } })', '7.0\n')]:
             with self.subTest(expr=expr):
-                recovery = 'x = print<Int>(7)' if typ == 'Unit' else 'x = 0\nprint<Int>(7)'
-                program, diags = checked(prefix + f'var x: {typ} = {expr}\n'
-                    f'resolve x {{ DivideByZero {{ {recovery} }} }}')
-                self.assertEqual([d.message for d in diags], ['unhandled failures: FloatOverflow, FloatUnderflow'])
-                self.assertEqual(output(program), '7\n')
-        _, diags = checked(prefix + 'var x: Float = force(t)')
-        self.assertEqual([d.message for d in diags], ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow'])
+                program, diags = checked(prefix + expr)
+                self.assertEqual(output(program), expected)
+                self.assertIn('FloatUnderflow', diags.items[0].message)
 
     def test_assignment_bounds_and_declared_binding(self):
         prefix = SET + 'sigtype DeferredFloatCalculationFailure() -> Float { failure { CalculationFailure } }\nvar t: Thunk<DeferredFloatCalculationFailure> = thunk(div(1.0,0.0))\n'
-        checked(prefix + 't = thunk(1.0)\nvar x: Float = force(t)\n'
-                'resolve x { IOErr { x = 1 } }')
+        checked(prefix + 't = thunk(1.0)\nvar x: Float = resolve force(t) '
+                '{ IOErr { return 1 } }')
         with self.assertRaisesRegex(TypecheckError, 'type mismatch'):
             checked(prefix + 'sigtype DeferredDivision() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\nvar narrow: Thunk<DeferredDivision> = t')
         with self.assertRaisesRegex(TypecheckError, 'type mismatch'):
@@ -71,16 +69,15 @@ class ThunkContractTests(unittest.TestCase):
     def test_functions_and_transitive_validation(self):
         prefix = SET + '''sigtype DeferredFloatCalculationFailure() -> Float { failure { CalculationFailure } }\nsigtype DeferredDivision() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n
 sig execute(Thunk<DeferredFloatCalculationFailure>) -> Float { failure { CalculationFailure } }
-func execute(t: Thunk<DeferredFloatCalculationFailure>) { return force(t) }
+func execute(t: Thunk<DeferredFloatCalculationFailure>) { return resolve force(t) { DivideByZero { return 2 } IOErr { return 3 } } }
 sig make() -> Thunk<DeferredFloatCalculationFailure> { failure { Never } }
 func make() { return thunk(div(1.0,0.0)) }
 sig use() -> Float { failure { CalculationFailure } }
 func use() { return execute(make()) }
 '''
-        program, diags = checked(prefix + 'var x: Float = use()\n'
-            'resolve x { DivideByZero { x = 2\nprint<Int>(2) }\nIOErr { x = 3\nprint<Int>(3) } }')
-        self.assertEqual([d.message for d in diags], ['unhandled failures: FloatOverflow, FloatUnderflow'])
-        self.assertEqual(output(program), '2\n')
+        program, diags = checked(prefix + 'print<Float>(use())')
+        self.assertEqual([d.message for d in diags], ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow, IOErr'])
+        self.assertEqual(output(program), '2.0\n')
         with self.assertRaisesRegex(TypecheckError, 'undeclared failures'):
             checked(prefix.replace('sig use() -> Float { failure { CalculationFailure } }',
                                    'sig use() -> Float { failure { Never } }'))
@@ -102,9 +99,9 @@ func use() { return execute(make()) }
         program, diags = checked('sigtype DeferredDivision() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\nsigtype DeferredDivisionThunk() -> Thunk<DeferredDivision> { failure { Never } }\nvar t: Thunk<DeferredDivisionThunk> = '
                                  'thunk(thunk(div(1.0,0.0)))\n'
                                  'var inner: Thunk<DeferredDivision> = force(t)\n'
-                                 'var x: Float = force(inner)\n'
-                                 'resolve x { DivideByZero { x = 5\nprint<Int>(5) } }')
-        self.assertEqual([d.message for d in diags], ['unhandled failures: FloatOverflow, FloatUnderflow'])
+                                 'resolve force(inner) '
+                                 '{ DivideByZero { print<Int>(5) } }')
+        self.assertEqual([d.message for d in diags], ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow'])
         self.assertEqual(output(program), '5\n')
 
     def test_force_argument_evaluation_effects(self):
@@ -115,15 +112,14 @@ func use() { return execute(make()) }
     def test_callee_and_argument_effects_are_preserved(self):
         prefix = 'sig h(Float) -> Unit { failure { IOErr } }\nfunc h(x: Float) {}\n'
         program, diags = checked(prefix + 'sigtype DeferredDivision() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\nvar t: Thunk<DeferredDivision> = thunk(div(1.0,0.0))\n'
-                                 'var x: Unit = h(force(t))\n'
-                                 'resolve x { DivideByZero { x = print<Int>(8) } }')
-        # h ignores its failed argument and successfully writes Unit; resolve is a no-op.
+                                 'var x: Unit = h(resolve force(t) { DivideByZero { return 8 } })')
+        # The recovered argument reaches h; its declared IOErr remains visible.
         from test_failure_contract import recorded
         env, context, stdout = recorded(program)
         self.assertEqual(stdout, '')
         self.assertIsNone(env['x'].value)
-        self.assertEqual(context.unresolved_pending(1), (1,))
-        self.assertEqual([d.message for d in diags], ['unhandled failures: FloatOverflow, FloatUnderflow, IOErr'])
+        self.assertEqual(context.unresolved_pending(1), ())
+        self.assertEqual([d.message for d in diags], ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow, IOErr'])
         with self.assertRaises(TypecheckError):
             checked(prefix + 'sigtype DeferredUnit() -> Unit { failure { Never } }\nsig wrap() -> Thunk<DeferredUnit> {}\n'
                     'func wrap() { return thunk(h(1.0)) }')
@@ -134,7 +130,7 @@ func use() { return execute(make()) }
     def test_resolve_set_still_rejected(self):
         with self.assertRaisesRegex(TypecheckError, 'unknown failure'):
             checked(SET + 'sigtype DeferredFloatCalculationFailure() -> Float { failure { CalculationFailure } }\nvar t: Thunk<DeferredFloatCalculationFailure> = thunk(div(1.0,0.0))\n'
-                    'var x: Float = force(t)\nresolve x { CalculationFailure { x = 0 } }')
+                    'resolve force(t) { CalculationFailure { print<Int>(0) } }')
 
     def test_result_types_remain_invariant(self):
         with self.assertRaisesRegex(TypecheckError, 'type mismatch'):

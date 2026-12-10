@@ -74,10 +74,10 @@ class EnumerationBlockTests(unittest.TestCase):
             }
             sig example() -> Unit { failure { DivideByZero, FloatOverflow, FloatUnderflow, IOErr } }
             func example() {
-                var x: Float = div(1.0, 0.0)
-                resolve x {
-                    DivideByZero { x = 0.0 }
-                    FloatOverflow { x = 99.0 }
+                var x: Float = 1.0
+                resolve div(1.0, 0.0) {
+                    DivideByZero { print<Int>(0) }
+                    FloatOverflow { print<Int>(99) }
                 }
                 var y: Float = resolve div(1.0, 0.0) {
                     DivideByZero { return 0.0 }
