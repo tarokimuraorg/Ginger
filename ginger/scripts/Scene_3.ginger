@@ -12,7 +12,7 @@
 // -1
 // 0.0
 // Expected warnings (static diagnostic count; braces are one diagnostic):
-// UNHANDLED_FAILURES {FloatOverflow, FloatUnderflow} x 1
+// UNHANDLED_FAILURES {DivideByZero, FloatOverflow, FloatUnderflow} x 1
 // Expected normal failure:
 // DivideByZero: resolved x 1
 // Expected fatal:
@@ -20,10 +20,9 @@
 // Expected completion: normal; report_result returns 0
 // Run with the README pipeline.run API; main.report_result displays unresolved/fatal results.
 
-var x: Float = div(1.0, 0.0)
-resolve x {
+var x: Float = resolve div(1.0, 0.0) {
     DivideByZero {
-        x = 0
+        return 0
     }
 }
 print<Int>(neg<Int>(1))
