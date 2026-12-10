@@ -2,7 +2,7 @@ import argparse
 from pathlib import Path
 import sys
 from ginger.pipeline import run
-from ginger.errors import EvalError
+from ginger.errors import EvalError, TypecheckError
 
 def report_result(result) -> int:
 
@@ -69,6 +69,9 @@ def main() -> int:
 
         try:
             return report_result(run(src))
+        except (SyntaxError, TypecheckError) as exc:
+            print(f"ginger: {exc}", file=sys.stderr)
+            return 1
         except EvalError as exc:
             print(f"ginger: {exc}", file=sys.stderr)
             if exc.causal_trace is not None:

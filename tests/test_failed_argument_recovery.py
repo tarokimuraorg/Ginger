@@ -58,8 +58,9 @@ class FailedArgumentRecoveryTests(unittest.TestCase):
     def test_parameter_has_no_failure_to_handle(self):
         for prefix in ("", "let saved: Thunk<Deferred> = thunk(x) "):
             with self.subTest(prefix=prefix), self.assertRaisesRegex(TypecheckError, "target expression"):
-                checked("sigtype Deferred() -> Float {} sig f(Float) -> Float {} func f(x: Float) { "
-                        + prefix + "return resolve x { DivideByZero { return 0.0 } } }")
+                checked("sigtype Deferred() -> Float {} sig id(Float) -> Float {} func id(a: Float) { return a } "
+                        "sig f(Float) -> Float {} func f(x: Float) { "
+                        + prefix + "return resolve id(x) { DivideByZero { return 0.0 } } }")
 
     def test_later_argument_and_body_side_effects_skip_on_missing_value(self):
         source = ("sig mark() -> Float {} func mark() { print<Int>(2) return 3.0 } "

@@ -135,8 +135,8 @@ print<Float>(add<Float>(calculate(), resolve div(1.0,0.0) { DivideByZero { retur
             with self.assertRaisesRegex(TypecheckError, missing):
                 checked(f'sig f() -> Float {{ failure {{ {failures} }} }}\nfunc f() {{ {body} }}')
 
-    def test_read_of_missing_value_can_be_resolved(self):
-        with self.assertRaisesRegex(TypecheckError, "target expression"):
+    def test_binding_cannot_be_target_of_expression_resolve(self):
+        with self.assertRaisesRegex(SyntaxError, "binding resolve"):
             checked('var x: Float = 1.0 let y: Float = resolve x { DivideByZero { return 0.0 } }')
 
     def test_thunk_and_function_return_in_handler(self):

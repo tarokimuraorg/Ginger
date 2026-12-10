@@ -486,6 +486,26 @@ def typecheck_func_bodies(syms) -> None:
     typecheck_func_failures(syms)
 
 
+def handler_may_abort(statements, env, syms):
+    local = env.copy()
+    for st in statements:
+        expr = st.expr
+        if isinstance(st, (ResolveStmt, ExprStmt)) and isinstance(expr, CallExpr) and (
+                expr.callee not in syms.funcs and expr.callee not in {"thunk", "force"}):
+            # The direct result is discarded. Each argument still needs a value.
+            may_abort = any(effect_expr(arg.expr, local, syms) for arg in expr.args)
+        else:
+            may_abort = bool(effect_expr(expr, local, syms))
+        if may_abort:
+            return True
+        if isinstance(st, ResolveStmt) and any(
+                handler_may_abort(h.body.stmts, local, syms) for h in st.handlers):
+            return True
+        if isinstance(st, VarDecl):
+            local[st.name] = Binding(st.typ, st.mutable, EMPTY_FAILURES)
+    return False
+
+
 def analyze_local_statements(statements, env, syms, check=None, *, preserve_occurrences=False,
                              diagnostics=None):
     effects = []
@@ -507,15 +527,8 @@ def analyze_local_statements(statements, env, syms, check=None, *, preserve_occu
                 effects.append(handler_effect)
                 # A missing required value aborts the handler before resolution.
                 # A discarded builtin result alone cannot abort its handler.
-                for child in handler.body.stmts:
-                    if isinstance(child, ExprStmt) and isinstance(child.expr, CallExpr):
-                        call = child.expr
-                        if call.callee not in syms.funcs and call.callee not in {"thunk", "force"}:
-                            if not any(effect_expr(arg.expr, local, syms) for arg in call.args):
-                                continue
-                    if effect_expr(child.expr, local, syms) or isinstance(child, ResolveStmt):
-                        handled.discard(FailureId(handler.failure_name))
-                        break
+                if handler_may_abort(handler.body.stmts, env, syms):
+                    handled.discard(FailureId(handler.failure_name))
             # A strict builtin produces at most one direct failure. Effects of
             # evaluating its arguments remain independently observable.
             if (isinstance(st.expr, CallExpr) and st.expr.callee not in syms.funcs

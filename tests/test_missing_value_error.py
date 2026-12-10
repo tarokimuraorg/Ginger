@@ -71,6 +71,18 @@ class MissingValueTests(unittest.TestCase):
         with self.assertRaisesRegex(SyntaxError, "binding resolve"):
             self.execute("var x: Int = 1\nresolve x { }")
 
+    def test_bare_binding_in_expression_resolve_is_rejected(self):
+        with self.assertRaisesRegex(SyntaxError, "binding resolve"):
+            self.execute("var x: Int = 1\nvar y: Int = resolve x {}")
+
+    def test_public_missing_value_diagnostic_releases_evaluator_frames(self):
+        result, _ = self.execute(f"sig f() -> Int {{ failure {{ IntegerOverflow }} }} "
+                                 f"func f() {{ return {OVERFLOW} }} f()")
+        error = result.missing_value_error
+        self.assertEqual(error.cause_event_id, result.failure_history[0].event_id)
+        self.assertIsNone(error.__traceback__)
+        self.assertIsNone(error.__context__)
+
     def test_never_contract_rejects_discarded_overflow(self):
         with self.assertRaises(TypecheckError):
             self.execute(f"sig f() -> Unit {{ failure {{ Never }} }} func f() {{ {OVERFLOW} }}")
@@ -99,6 +111,14 @@ class MissingValueTests(unittest.TestCase):
                                    "resolve f() { IntegerOverflow { print<Int>(0) } }")
         self.assertEqual(out, "")
         self.assertEqual(len(result.unresolved_events), 1)
+
+    def test_nested_statement_handlers_complete_under_never_contract(self):
+        nested = f"resolve {OVERFLOW} {{ IntegerOverflow {{ print<Int>(42) }} }}"
+        result, out = self.execute("sig f() -> Unit { failure { Never } } "
+                                   f"func f() {{ resolve {OVERFLOW} {{ IntegerOverflow {{ {nested} }} }} }} f()")
+        self.assertEqual(out, "42\n")
+        self.assertEqual([e.status.value for e in result.failure_history], ["resolved", "resolved"])
+        self.assertFalse(result.value_recoveries)
 
     def test_handler_required_value_retains_original_contract(self):
         handler = "IntegerOverflow { let value: Float = div(1.0,0.0) }"

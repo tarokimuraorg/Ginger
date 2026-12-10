@@ -142,7 +142,8 @@ def eval_program(prog) -> ExecutionResult:
     try:
         _eval_program_with_context(prog, context, environment)
     except MissingValueError as error:
-        return replace(ExecutionResult.from_context(environment, context), missing_value_error=error)
+        diagnostic = MissingValueError(context.get_event(error.cause_event_id), error.use_pos)
+        return replace(ExecutionResult.from_context(environment, context), missing_value_error=diagnostic)
     except (FailureContractViolation, ValueContractViolation):
         # Fatal to Ginger; preserve the stopped execution for the host API.
         pass

@@ -558,13 +558,17 @@ class Parser:
         expr = self.parse_expr()
         return AssignStmt(name=name, expr=expr, source_pos=start)
 
-    def parse_resolve(self) -> ResolveStmt:
-        start = self.eat("KW", "resolve").pos
+    def parse_resolve_target(self) -> Expr:
         target = self.parse_expr()
         if isinstance(target, IdentExpr):
             raise SyntaxError("binding resolve is no longer supported")
         self.skip_newlines()
         self.eat("SYM", "{")
+        return target
+
+    def parse_resolve(self) -> ResolveStmt:
+        start = self.eat("KW", "resolve").pos
+        target = self.parse_resolve_target()
         return ResolveStmt(target, self.parse_resolve_handlers(False), source_pos=start)
 
     def parse_resolve_handlers(self, expression: bool):
@@ -665,9 +669,7 @@ class Parser:
         
         if self.match("KW", "resolve"):
             start = self.eat("KW", "resolve").pos
-            expr = self.parse_expr()
-            self.skip_newlines()
-            self.eat("SYM", "{")
+            expr = self.parse_resolve_target()
             return ResolveExpr(expr, self.parse_resolve_handlers(True), source_pos=start)
 
         # Prefix minus binds to one operand, tighter than every infix operator.
