@@ -146,11 +146,10 @@ class FunctionLocalTests(unittest.TestCase):
                     checked(function(body, ret='Unit'))
 
     def test_integer_overflow_acceptance_and_upper_bounds(self):
-        body = 'return add<Int>(x,1)'
+        body = 'return resolve add<Int>(x,1) { IntegerOverflow { return 999 } }'
         source = function(body, params='x: Int', sig_params='Int', contract='failure { IntegerOverflow }')
-        program, diags = checked(source + f'var x: Int = f({INT_MAX})\n'
-            'resolve x { IntegerOverflow { x = 999 } }\nprint<Int>(x)')
-        self.assertEqual(diags.items, [])
+        program, diags = checked(source + f'print<Int>(f({INT_MAX}))')
+        self.assertEqual([d.message for d in diags], ['unhandled failures: IntegerOverflow'])
         self.assertEqual(output(program), '999\n')
         self.assertEqual(output(checked(source + 'print<Int>(f(1))')[0]), '2\n')
         for body in ['let y: Int = add<Int>(x,1)\nreturn y',
@@ -197,9 +196,8 @@ class FunctionLocalTests(unittest.TestCase):
         self.assertEqual(output(program), '')
         with self.assertRaisesRegex(TypecheckError, 'undeclared failures: IntegerOverflow'):
             checked(declaration + function(body + 'return force(t)'))
-        source = declaration + function(body + 'return force(t)', contract='failure { IntegerOverflow }')
-        self.assertEqual(output(checked(source + 'var x: Int = f()\n'
-            'resolve x { IntegerOverflow { x = 7 } }\nprint<Int>(x)')[0]), '7\n')
+        source = declaration + function(body + 'return resolve force(t) { IntegerOverflow { return 7 } }', contract='failure { IntegerOverflow }')
+        self.assertEqual(output(checked(source + 'print<Int>(f())')[0]), '7\n')
         with self.assertRaisesRegex(TypecheckError, 'type mismatch'):
             checked('sigtype Pure() -> Int {}\n' + function(body.replace('Thunk<CheckedInt>', 'Thunk<Pure>'), ret='Unit'))
         with self.assertRaisesRegex(TypecheckError, 'type mismatch'):

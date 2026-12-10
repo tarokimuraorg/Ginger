@@ -92,11 +92,11 @@ class GeneralUnaryMinusTests(unittest.TestCase):
             program, _ = checked(f'var x: Float = {expr}')
             neg = Mock(side_effect=AssertionError('neg must not execute'))
             with patch.dict(BUILTINS, {'core.float.neg': neg}):
-                _, context, stdout = recorded(program)
+                result = eval_program(program)
             neg.assert_not_called()
-            self.assertEqual(stdout, '')
-            self.assertEqual(len(context.failure_history), 1)
-            histories.append(context.failure_history)
+            self.assertEqual(result.missing_value_error.cause_event_id, 1)
+            self.assertEqual(len(result.failure_history), 1)
+            histories.append(result.failure_history)
         self.assertEqual(*histories)
 
     def test_dispatch_return_validation_and_signed_zero(self):
