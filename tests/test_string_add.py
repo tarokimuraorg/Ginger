@@ -39,8 +39,8 @@ class StringAddTests(unittest.TestCase):
                 else:
                     event, = result.unresolved_events
                     self.assertEqual(event.failure_id, FailureId.StringOverflow)
-                    self.assertIsInstance(result.environment['x'], UninitializedBinding)
-                    self.assertEqual(result.environment['x'].cause_event_id, event.event_id)
+                    self.assertNotIn('x', result.environment)
+                    self.assertEqual(result.missing_value_error.cause_event_id, event.event_id)
 
     def test_left_associative_chain_stops_at_failure(self):
         for first, expected_calls in [('A', 2), ('A' * 65535, 1)]:
@@ -54,7 +54,8 @@ class StringAddTests(unittest.TestCase):
                     self.assertEqual(add.call_args.args, ('AB', 'C'))
                     self.assertEqual(result.environment['x'].value, 'ABC')
                 else:
-                    self.assertIsInstance(result.environment['x'], UninitializedBinding)
+                    self.assertNotIn('x', result.environment)
+                    self.assertEqual(result.missing_value_error.cause_event_id, 1)
 
     def test_short_literal_warning_and_direct_alias_contract(self):
         _, diagnostics = checked('var x: String = "A" + "B"')
@@ -75,20 +76,20 @@ class StringAddTests(unittest.TestCase):
         result = eval_program(checked(source)[0])
         event, = result.failure_history
         self.assertEqual((event.origin, event.status), ('core.string.add', FailureStatus.UNRESOLVED))
-        self.assertIsInstance(result.environment['x'], UninitializedBinding)
-        self.assertEqual(result.environment['x'].related_event_ids, (event.event_id,))
-        result = eval_program(checked(source + 'resolve x { StringOverflow { x = "recovered" } }')[0])
+        self.assertEqual(result.environment['x'].value, 'A' * 65535)
+        self.assertEqual(result.missing_value_error.cause_event_id, event.event_id)
+        result = eval_program(checked(source.split('\n')[0] + ' x = resolve x + "B" { StringOverflow { return "recovered" } }')[0])
         self.assertEqual(result.environment['x'].value, 'recovered')
         event, = result.failure_history
         self.assertEqual(event.status, FailureStatus.RESOLVED)
         self.assertFalse(result.unresolved_events)
 
     def test_failure_inside_handler(self):
-        source = f'var big: String = "{"A" * 65535}"\nvar x: String = big + "B"\n'
-        result = eval_program(checked(source + 'resolve x { StringOverflow { x = big + "C" } }')[0])
+        source = f'var big: String = "{"A" * 65535}"\nvar x: String = resolve big + "B"\n'
+        result = eval_program(checked(source + '{ StringOverflow { return big + "C" } }')[0])
         original, replacement = result.unresolved_events
         self.assertEqual(replacement.caused_by, original.event_id)
-        self.assertEqual(result.environment['x'].cause_event_id, replacement.event_id)
+        self.assertEqual(result.missing_value_error.cause_event_id, replacement.event_id)
 
     def test_function_contract(self):
         source = ('sig join(String,String) -> String { %s }\n'

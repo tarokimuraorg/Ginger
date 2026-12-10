@@ -169,8 +169,12 @@ class FunctionLocalTests(unittest.TestCase):
                 return eval_block(block, env, syms, outer)
             with patch('ginger.eval.eval_block', side_effect=observe):
                 result = eval_program(program)
-                self.assertEqual(result.environment["result"].cause_event_id, 1)
-            self.assertIsInstance(environments[0]['y'], UninitializedBinding)
+                self.assertNotIn("result", result.environment)
+                self.assertEqual(result.missing_value_error.cause_event_id, 1)
+            if 'y = add' in body:
+                self.assertEqual(environments[0]['y'].value, 5)
+            else:
+                self.assertNotIn('y', environments[0])
 
     def test_return_context_is_not_reintroduced(self):
         with self.assertRaisesRegex(TypecheckError, 'explicit type arguments'):

@@ -199,11 +199,9 @@ print<Int>(run<Float>(1.0,thunk(calculate<Int>(1,2))))
 
     def test_force_is_delayed_and_nonmemoized(self):
         source = DEFINITION + CALCULATE + f"""sigtype DeferredIntSum() -> Int {{ failure {{ AddFailures(Int) }} }}\n
-var t: Thunk<DeferredIntSum> = thunk(calculate<Int>({INT_MAX},1))
-var first: Int = force(t)
-resolve first {{ IntegerOverflow {{ first = 0 }} }}
-var second: Int = force(t)
-resolve second {{ IntegerOverflow {{ second = 1 }} }}
+var t: Thunk<DeferredIntSum> = thunk(add<Int>({INT_MAX},1))
+var first: Int = resolve force(t) {{ IntegerOverflow {{ return 0 }} }}
+var second: Int = resolve force(t) {{ IntegerOverflow {{ return 1 }} }}
 """
         program, _ = checked(source)
         result = eval_program(program)
@@ -280,7 +278,7 @@ resolve second {{ IntegerOverflow {{ second = 1 }} }}
         source = DEFINITION + CALCULATE + '''
 sig recovered<U>(U,U) -> U { require U guarantees Addable failure { AddFailures(U) } }
 func recovered(a: U,b: U) {
- return resolve calculate<U>(a,b) { IntegerOverflow { return a } }
+ return resolve add<U>(a,b) { IntegerOverflow { return a } }
 }
 ''' + f'var x: Int = recovered<Int>({INT_MAX},1)'
         program, syms, env, _ = annotated(source)

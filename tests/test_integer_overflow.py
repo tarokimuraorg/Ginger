@@ -161,9 +161,8 @@ class IntegerOverflowTests(unittest.TestCase):
         for typ in ['Int64', 'Float']:
             program, _ = checked(prefix + f'var x: {typ} = f({INT_MAX})')
             result = eval_program(program)
-            self.assertIsInstance(result.environment['x'], UninitializedBinding)
-            self.assertEqual(result.environment['x'].cause_event_id, 1)
-            self.assertEqual(result.environment['x'].typ, TypeRef(typ))
+            self.assertNotIn('x', result.environment)
+            self.assertEqual(result.missing_value_error.cause_event_id, 1)
             self.assertEqual(len(result.unresolved_events), 1)
             self.assertIsNone(result.contract_violation)
 
@@ -216,7 +215,10 @@ class IntegerOverflowTests(unittest.TestCase):
                 eval_program(program)
             env = environments[0]
             self.assertEqual(env['x'].value, INT_MAX)
-            self.assertIsInstance(env['y'], UninitializedBinding)
+            if statement.startswith('y ='):
+                self.assertEqual(env['y'].value, 7)
+            else:
+                self.assertNotIn('y', env)
 
     def test_direct_builtin_alias_still_needs_its_own_failure_declaration(self):
         source = ('sig alias(Int,Int) -> Int { builtin core.int.add }\n'

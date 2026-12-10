@@ -108,7 +108,7 @@ class CallFrameTests(unittest.TestCase):
                 with patch.dict(BUILTINS, {'core.int.print': fail}):
                     with self.assertRaises(FailureContractViolation if isinstance(error, RaisedFailure) else type(error)) as raised:
                         self.run_source('sig f() -> Unit { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
-                                        'func f() { print<Float>(div(1.0,0.0))\nprint<Int>(1) }\nf()\nprint<Int>(3)')
+                                        'func f() { div(1.0,0.0)\nprint<Int>(1) }\nf()\nprint<Int>(3)')
                 if not isinstance(error, RaisedFailure):
                     self.assertIs(raised.exception, error)
                 self.assertEqual(seen, [2])
