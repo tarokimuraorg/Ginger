@@ -171,8 +171,8 @@ class FloatFiniteTests(unittest.TestCase):
 
     def test_custom_nonfinite_return_is_fatal_and_cannot_reach_comparison_or_resolve(self):
         source = ('sig bad() -> Float { failure { FloatOverflow, FloatUnderflow } builtin test.bad }\n'
-                  'var before: Int = 7\nvar x: Float = bad()\n'
-                  'resolve x { FloatOverflow { x = 0.0 } }\nprint<Ordering>(cmp<Float>(x,1.0))')
+                  'var before: Int = 7\nvar x: Float = resolve bad() '
+                  '{ FloatOverflow { return 0.0 } }\nprint<Ordering>(cmp<Float>(x,1.0))')
         for value in [float('nan'), float('inf'), float('-inf')]:
             comparison = Mock()
             with self.subTest(value=value), patch.dict(BUILTINS, {'test.bad': lambda: value,
@@ -195,7 +195,7 @@ class FloatFiniteTests(unittest.TestCase):
                 self.assertEqual(result.environment['x'].value, expected)
                 self.assertEqual(result.failure_history, ())
 
-    def test_overflow_both_directions_has_event_no_value_and_continuation(self):
+    def test_overflow_both_directions_stops_initialization(self):
         for operation, a, b in [('add', MAX, MAX), ('add', -MAX, -MAX),
                                  ('sub', MAX, -MAX), ('sub', -MAX, MAX),
                                  ('mul', MAX, 2.0), ('mul', -MAX, 2.0),
@@ -209,8 +209,9 @@ class FloatFiniteTests(unittest.TestCase):
                 self.assertEqual(outcome.related_event_ids, (1,))
                 result, _, stdout = self.execute(
                     f'var x: Float = {operation}{"" if operation == "div" else "<Float>"}({literal(a)},{literal(b)})\nprint<Int>(7)')
-                self.assertIsInstance(result.environment['x'], UninitializedBinding)
-                self.assertEqual(stdout, '7\n')
+                self.assertNotIn('x', result.environment)
+                self.assertEqual(result.missing_value_error.cause_event_id, 1)
+                self.assertEqual(stdout, '')
                 event, = result.failure_history
                 self.assertEqual(event.failure_id, FailureId.FloatOverflow)
                 self.assertEqual(event.origin, f'core.float.{operation}')
@@ -224,7 +225,8 @@ class FloatFiniteTests(unittest.TestCase):
         for zero in [0.0, -0.0]:
             result, _, _ = self.execute(f'var x: Float = div({literal(MAX)},{literal(zero)})')
             self.assertEqual([e.failure_id for e in result.failure_history], [FailureId.DivideByZero])
-            self.assertIsInstance(result.environment['x'], UninitializedBinding)
+            self.assertNotIn('x', result.environment)
+            self.assertEqual(result.missing_value_error.cause_event_id, 1)
 
     def test_invalid_external_operands_are_not_numeric_overflow(self):
         for operation in ['add', 'sub', 'mul', 'div']:

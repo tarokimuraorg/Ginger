@@ -64,8 +64,9 @@ class FloatUnderflowTests(unittest.TestCase):
                     self.assertEqual(result.failure_history, ())
                     self.assertIsNone(result.value_contract_violation)
                     continue
-                self.assertIsInstance(result.environment['x'], evaluator.UninitializedBinding)
-                self.assertEqual(stdout, '7\n')
+                self.assertNotIn('x', result.environment)
+                self.assertEqual(result.missing_value_error.cause_event_id, 1)
+                self.assertEqual(stdout, '')
                 event, = result.failure_history
                 self.assertEqual(event.failure_id, FailureId.FloatUnderflow)
                 self.assertEqual(event.status, FailureStatus.UNRESOLVED)

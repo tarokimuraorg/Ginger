@@ -76,7 +76,7 @@ class Parser:
 
     def reject_removed_syntax(self) -> None:
         if self.match("KW", "try") or self.match("KW", "catch"):
-            raise SyntaxError("try/catch has been removed; use resolve <binding>")
+            raise SyntaxError("try/catch has been removed; use resolve <expression>")
     
     # ---- program ----
 

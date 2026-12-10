@@ -171,4 +171,6 @@ class ExtensionThunkHandleTests(unittest.TestCase):
             'var t: Thunk<DeferredInt> = load()\nvar later: Int = 1', {'test.load': fail})
         self.assertIsNone(result.value_contract_violation)
         self.assertEqual(len(result.failure_history), 1)
-        self.assertEqual(result.environment['later'].value, 1)
+        self.assertNotIn('later', result.environment)
+        self.assertNotIn('t', result.environment)
+        self.assertEqual(result.missing_value_error.cause_event_id, result.failure_history[0].event_id)

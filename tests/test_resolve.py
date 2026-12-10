@@ -36,57 +36,45 @@ class ResolveTests(unittest.TestCase):
         return [d.message for d in checked(source)[1] if d.code == 'UNHANDLED_FAILURES']
 
     def test_parser_uses_target_and_existing_statement_blocks(self):
-        from ginger.ast import AssignStmt, BlockStmt, ResolveHandler, ResolveStmt
-        program = lower_program(parse(
-            'var x: Int = add<Int>(1,2)\n'
-            'resolve x { IntegerOverflow { x = 0\nprint<Int>(x) } }'))
-        statement = program.items[1]
+        from ginger.ast import CallExpr, BlockStmt, ResolveHandler, ResolveStmt, ExprStmt
+        statement, = lower_program(parse(
+            'resolve add<Int>(1,2) { IntegerOverflow { print<Int>(0) } }')).items
         self.assertIsInstance(statement, ResolveStmt)
-        self.assertEqual(statement.target, 'x')
-        self.assertEqual(len(statement.handlers), 1)
-        handler = statement.handlers[0]
+        self.assertIsInstance(statement.expr, CallExpr)
+        self.assertEqual(statement.expr.callee, 'add')
+        handler, = statement.handlers
         self.assertIsInstance(handler, ResolveHandler)
         self.assertEqual(handler.failure_name, 'IntegerOverflow')
         self.assertIsInstance(handler.body, BlockStmt)
-        self.assertIsInstance(handler.body.stmts[0], AssignStmt)
+        self.assertIsInstance(handler.body.stmts[0], ExprStmt)
 
-    def test_successful_latest_write_is_no_op(self):
+    def test_successful_value_skips_handler(self):
         env, context, stdout = self.run_source(
-            'var x: Int = add<Int>(1,2)\n'
-            'resolve x { IntegerOverflow { print<Int>(999)\nx = 0 } }\nprint<Int>(x)')
+            'var x: Int = resolve add<Int>(1,2) { IntegerOverflow { print<Int>(999) return 0 } } print<Int>(x)')
         self.assertEqual(stdout, '3\n')
         self.assertEqual(env['x'].value, 3)
         self.assertEqual(context.failure_history, ())
 
-    def test_initialized_binding_does_not_process_other_events(self):
-        env, context, stdout = self.run_source(
-            'var y: Int = add<Int>(9007199254740991,1)\n'
-            'var x: Int = add<Int>(1,2)\n'
-            'resolve x { IntegerOverflow { print<Int>(999)\nx = 0 } }\nprint<Int>(x)')
-        self.assertEqual(stdout, '3\n')
-        self.assertIsInstance(env['y'], evaluator.UninitializedBinding)
+    def test_successful_expression_does_not_process_other_events(self):
+        _, context, stdout = self.run_source(
+            'add<Int>(9007199254740991,1) resolve add<Int>(1,2) { IntegerOverflow { print<Int>(999) } }')
+        self.assertEqual(stdout, '')
         event, = context.failure_history
         self.assertEqual(event.status, FailureStatus.UNRESOLVED)
-        self.assertEqual(env['y'].related_event_ids, (event.event_id,))
 
     def test_successful_function_result_with_pending_failure_is_no_op(self):
-        env, context, stdout = self.run_source(
-            'sig f() -> Int { failure { IntegerOverflow } }\n'
-            'func f() { print<Int>(add<Int>(9007199254740991,1))\nreturn 3 }\n'
-            'var x: Int = f()\n'
-            'resolve x { IntegerOverflow { x = 0\nprint<Int>(999) } }\nprint<Int>(x)')
-        self.assertEqual(stdout, '3\n')
-        self.assertEqual(env['x'].value, 3)
+        _, context, stdout = self.run_source(
+            'sig f() -> Int { failure { IntegerOverflow } } '
+            'func f() { add<Int>(9007199254740991,1) return 3 } '
+            'resolve f() { IntegerOverflow { print<Int>(999) } }')
+        self.assertEqual(stdout, '')
         self.assertEqual(context.failure_history[0].status, FailureStatus.UNRESOLVED)
 
-    def test_initialized_unit_value_with_pending_failure_is_no_op(self):
-        env, context, stdout = self.run_source(
-            'sig f() -> Unit { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
-            'func f() { print<Float>(div(1.0,0.0)) }\nvar x: Unit = f()\n'
-            'resolve x { DivideByZero { x = print<Int>(999) } }\nprint<Int>(3)')
+    def test_unit_with_pending_failure_is_no_op(self):
+        _, context, stdout = self.run_source(
+            'sig f() -> Unit { failure { DivideByZero, FloatOverflow, FloatUnderflow } } '
+            'func f() { div(1.0,0.0) } resolve f() { DivideByZero { print<Int>(999) } } print<Int>(3)')
         self.assertEqual(stdout, '3\n')
-        self.assertIsInstance(env['x'], evaluator.Cell)
-        self.assertIsNone(env['x'].value)
         self.assertEqual(context.failure_history[0].status, FailureStatus.UNRESOLVED)
 
     def test_unit_recovery_counts_as_valid_binding(self):
@@ -212,14 +200,13 @@ class ResolveTests(unittest.TestCase):
 
     def test_duplicate_handler_failure_is_rejected(self):
         with self.assertRaises(TypecheckError):
-            checked(OVERFLOW + 'resolve x { IntegerOverflow { x = 0 }\n'
-                    'IntegerOverflow { x = 1 } }')
+            checked('resolve add<Int>(1,2) { IntegerOverflow {} IntegerOverflow {} }')
 
     def test_unknown_never_and_failureset_handlers_are_rejected(self):
         prefix = 'failureset CalculationFailure { IntegerOverflow, DivideByZero }\n'
         for failure in ('UnknownFailure', 'Never', 'CalculationFailure'):
             with self.subTest(failure=failure), self.assertRaises(TypecheckError):
-                checked(prefix + OVERFLOW + f'resolve x {{ {failure} {{ x = 0 }} }}')
+                checked(prefix + f'resolve add<Int>(1,2) {{ {failure} {{ }} }}')
 
     def test_invalid_targets_are_rejected(self):
         sources = [
@@ -229,12 +216,12 @@ class ResolveTests(unittest.TestCase):
             'resolve x { IntegerOverflow { x = 0 } }\n' + OVERFLOW,
         ]
         for source in sources:
-            with self.subTest(source=source), self.assertRaises(TypecheckError):
+            with self.subTest(source=source), self.assertRaisesRegex(SyntaxError, "binding resolve"):
                 checked(source)
 
     def test_ineligible_known_failure_is_rejected(self):
         with self.assertRaises(TypecheckError):
-            checked(OVERFLOW + 'resolve x { DivideByZero { x = 0 } }')
+            checked('resolve add<Int>(1,2) { DivideByZero {} }')
 
     def test_handler_failure_does_not_add_target_eligibility(self):
         with self.assertRaises(TypecheckError):
@@ -446,12 +433,12 @@ class RemovedSyntaxTests(unittest.TestCase):
             'catch IntegerOverflow print<Float>(0)',
             'sig f() -> Unit {}\nfunc f() { try print<Int>(1) }',
             'sig f() -> Unit {}\nfunc f() { catch IntegerOverflow print<Float>(0) }',
-            OVERFLOW + 'resolve x { IntegerOverflow { try print<Int>(1) } }',
-            OVERFLOW + 'resolve x { IntegerOverflow { catch IntegerOverflow print<Int>(1) } }',
+            'resolve add<Int>(1,2) { IntegerOverflow { try print<Int>(1) } }',
+            'resolve add<Int>(1,2) { IntegerOverflow { catch IntegerOverflow print<Int>(1) } }',
         ]
         for source in sources:
             with self.subTest(source=source), self.assertRaisesRegex(
-                    SyntaxError, 'try/catch has been removed; use resolve <binding>'):
+                    SyntaxError, 'try/catch has been removed; use resolve <expression>'):
                 checked(source)
 
     def test_removed_keywords_cannot_be_reused_as_identifiers(self):

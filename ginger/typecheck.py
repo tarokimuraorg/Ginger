@@ -37,29 +37,10 @@ from .ast import (
 )
 
 @dataclass(frozen=True)
-class FreshCause:
-    # Effect indices are local to one analysis (including resolve expressions).
-    analysis: object
-    write_index: int
-    failure: FailureId
-
-
-@dataclass(frozen=True)
-class ValueProof:
-    guaranteed: bool = False
-    fresh_causes: frozenset[FreshCause] = frozenset()
-
-    def holds_for(self, cause):
-        return self.guaranteed or cause in self.fresh_causes
-
-
-@dataclass(frozen=True)
 class Binding:
     ty: TypeRef
     mutable: bool   # let=False, var=True
     latest_write_failures: FailureSet = EMPTY_FAILURES
-    value: ValueProof = ValueProof()
-    forced_value: ValueProof = ValueProof()
 
 def same_type(a: TypeRef, b: TypeRef) -> bool:
     return _same_type(a, b)

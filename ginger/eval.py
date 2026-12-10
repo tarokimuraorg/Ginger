@@ -178,7 +178,7 @@ def _eval_program(prog, env) -> Dict[str, Binding]:
         if isinstance(item, ResolveStmt):
             eval_resolve_statement(item, env, syms)
         elif isinstance(item, (VarDecl, AssignStmt)):
-            record_incomplete(item, index, eval_binding_statement(item, env, syms))
+            eval_binding_statement(item, env, syms, index=index)
         elif isinstance(item, ExprStmt):
             record_incomplete(item, index, eval_expr(item.expr, env=env, syms=syms))
 
@@ -199,9 +199,11 @@ def eval_resolve_statement(stmt: ResolveStmt, env, syms, outer=None):
             break
 
 
-def require_value(result, kind, label, source_pos):
+def require_value(result, kind, label, source_pos, *, statement=None, index=None):
     if isinstance(result.value_result, NoValue):
-        trace_missing(result, kind, label, source_pos=source_pos)
+        result = trace_missing(result, kind, label, source_pos=source_pos)
+        if statement is not None:
+            record_incomplete(statement, index, result)
         event = _active_runtime.get().get_event(result.cause_event_id)
         raise MissingValueError(event, source_pos)
 
@@ -219,7 +221,7 @@ def record_incomplete(stmt, index, result):
                                   source_pos=source_pos, flow_id=result.flow_id)
 
 
-def eval_binding_statement(stmt, env, syms, outer=None):
+def eval_binding_statement(stmt, env, syms, outer=None, *, index):
     """Publish the RHS value or failure state, without reading the old value."""
     if isinstance(stmt, VarDecl):
         typ, mutable = instantiated_type(stmt.typ, env, syms), stmt.mutable
@@ -232,7 +234,7 @@ def eval_binding_statement(stmt, env, syms, outer=None):
         typ = instantiated_type(syms.binding_types[id(stmt)], env, syms)
         mutable = cell.mutable
     result = eval_expr(stmt.expr, env, syms, outer)
-    require_value(result, "binding_write", stmt.name, stmt.source_pos)
+    require_value(result, "binding_write", stmt.name, stmt.source_pos, statement=stmt, index=index)
     value = prepare_typed_value(
         result.value_result.value, expression_type(stmt.expr, env, syms, outer), typ,
         boundary="binding_write", implementation=stmt.name)
@@ -513,21 +515,11 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
         argument_results = [argument_results[i] for i in indices]
         argument_sources = [argument_sources[i] for i in indices]
         actual_types = [actual_types[i] for i in indices]
-    # Only user calls reach this boundary with NoValue. The diagnostic flow
-    # identifies the argument without introducing a dummy Ginger value.
-    args = []
-    for result, actual, parameter in zip(
-            argument_results, actual_types, resolved.parameter_types):
-        if isinstance(result.value_result, NoValue):
-            result = trace_missing(result, "argument", expr.callee,
-                                   source_pos=expr.source_pos)
-            args.append(UninitializedBinding(
-                False, parameter, result.related_event_ids, result.cause_event_id,
-                flow_id=result.flow_id))
-        else:
-            args.append(prepare_typed_value(
-                result.value_result.value, actual, parameter,
-                boundary="call_argument", implementation=expr.callee))
+    args = [
+        prepare_typed_value(result.value_result.value, actual, parameter,
+                            boundary="call_argument", implementation=expr.callee)
+        for result, actual, parameter in zip(argument_results, actual_types, resolved.parameter_types)
+    ]
 
     if expr.callee in syms.funcs:
         site_token = _active_call_site.set(expr.source_pos)
@@ -592,14 +584,14 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
 def eval_block(block: BlockStmt, env: Dict[str, Binding], syms, outer: Optional[Dict[str, Binding]] = None) -> EvalResult:
     for index, st in enumerate(block.stmts):
         if isinstance(st, (VarDecl, AssignStmt)):
-            result = eval_binding_statement(st, env, syms, outer)
+            result = eval_binding_statement(st, env, syms, outer, index=index)
         elif isinstance(st, ResolveStmt):
             eval_resolve_statement(st, env, syms, outer)
             continue
         elif isinstance(st, (ReturnStmt, HandlerReturnStmt)):
             result = eval_expr(st.expr, env=env, syms=syms, outer=outer)
             if isinstance(st, ReturnStmt):
-                require_value(result, "return", "return", st.source_pos)
+                require_value(result, "return", "return", st.source_pos, statement=st, index=index)
             result = trace_missing(
                 result, "handler_return" if isinstance(st, HandlerReturnStmt)
                 else "return", "return", source_pos=st.source_pos)
