@@ -535,7 +535,7 @@ def analyze_local_statements(statements, env, syms, check=None, *, preserve_occu
                 check(st, env)
             contract = symbolic_effect_expr(st.expr, env, syms)
             if isinstance(st, VarDecl):
-                env[st.name] = Binding(st.typ, st.mutable)
+                env[st.name] = Binding(st.typ, st.mutable, contract.potential_failures())
         effects.append(contract)
         if diagnostics and contract.potential_failures():
             names = ", ".join(sorted(f.value for f in contract.potential_failures()))

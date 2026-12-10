@@ -1,11 +1,9 @@
 # Execution causal graph (initial implementation)
 
-Status: experimental, read-only runtime diagnostics on the current Python
-interpreter, integrated with the existing main semantics from PR #108.
-Reading an uninitialized binding propagates `NoValue`; binding `resolve`
-recovers its original event only when the handler completes with a valid final
-binding value. The causal graph records these events without changing failure
-contracts, handler eligibility, evaluation order, or runtime semantics.
+Expression resolve records a value recovery after a handler produces a replacement.
+Statement resolve updates only the status of the selected direct cause after its
+handler completes. A MissingValueError refers to the existing event and carries
+the source positions of the cause and the required value use.
 
 ## Purpose
 
@@ -28,7 +26,7 @@ print([node.label for node in graph.handling_chain(1)])  # handler nesting, not 
 print(graph.to_dot())
 
 # Readable diagnosis for the first failed value-producing statement
-print(result.explain_incomplete(1))
+print(result.missing_value_error)
 # Or inspect any recorded failure by its event ID
 print(result.explain_failure(1))
 ```
@@ -156,7 +154,7 @@ not evidence about what caused the underlying arithmetic error.
 result = run("var x: Float = div(1.0,0.0)")
 print([(step.kind, step.label) for step in result.value_flow_steps])
 print([node.label for node in result.causal_graph.flow_path(2)])
-print(result.explain_incomplete(1))
+print(result.missing_value_error)
 ```
 
 When a `resolve` handler **actually produces a valid replacement value**, a
