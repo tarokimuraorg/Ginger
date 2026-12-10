@@ -1,91 +1,67 @@
-import io
 import unittest
-from contextlib import redirect_stdout
 
-from ginger.core.failure_spec import FailureId
 from ginger.errors import TypecheckError
 from ginger.pipeline import compile, run
-from ginger.runtime.failures import FailureStatus
+
+OVERFLOW = "add<Int>(9007199254740991, 1)"
 
 
 class NestedResolveContractTests(unittest.TestCase):
-    def program(self, handler, *, contract="Never", returned="x", common=""):
-        return f"""
-            sig f(Int) -> Int {{ failure {{ {contract} }} }}
-            func f(n: Int) {{
-                var x: Int = add<Int>(n, 1)
-                resolve x {{ {common} IntegerOverflow {{ {handler} }} }}
-                return {returned}
-            }}
-            print<Int>(f(9007199254740991))
-            print<Int>(f(1))
-        """
+    def program(self, handler, contract="Never"):
+        return (f"sig f(Int) -> Unit {{ failure {{ {contract} }} }} "
+                f"func f(n: Int) {{ resolve add<Int>(n,1) {{ IntegerOverflow {{ {handler} }} }} }} "
+                "f(1) f(9007199254740991)")
 
-    def execute(self, source):
-        out = io.StringIO()
-        with redirect_stdout(out):
-            result = run(source)
-        self.assertIsNone(result.contract_violation)
-        return result, out.getvalue()
+    def test_nested_statements_handle_their_own_causes(self):
+        handler = f"resolve {OVERFLOW} {{ IntegerOverflow {{}} }}"
+        result = run(self.program(handler, "IntegerOverflow"))
+        original, nested = result.failure_history
+        self.assertEqual(result.unresolved_events, ())
+        self.assertEqual(nested.caused_by, original.event_id)
+        self.assertEqual(result.value_recoveries, ())
 
-    def nested(self, body):
-        return "resolve x { IntegerOverflow { " + body + " } }"
-
-    def test_direct_and_nested_recovery(self):
-        for handler in ("x = 1", self.nested("x = 1")):
-            with self.subTest(handler=handler):
-                result, stdout = self.execute(self.program(handler))
-                self.assertEqual(stdout, "1\n2\n")
-                self.assertEqual(result.unresolved_events, ())
-                event, = result.failure_history
-                self.assertEqual((event.failure_id, event.status, event.caused_by),
-                                 (FailureId.IntegerOverflow, FailureStatus.RESOLVED, None))
-
-    def test_unrecovered_or_failed_replacement(self):
-        for replacement, causes in (("print<Int>(1)", [None]), ("x = add<Int>(n,1)", [None, 1])):
-            handler = self.nested(replacement)
-            with self.subTest(handler=handler):
-                with self.assertRaisesRegex(TypecheckError, "undeclared failures: IntegerOverflow"):
-                    compile(self.program(handler, returned="0"))
-                result, _ = self.execute(self.program(handler, contract="IntegerOverflow", returned="0"))
-                self.assertEqual(result.failure_history, result.unresolved_events)
-                self.assertEqual([e.caused_by for e in result.failure_history], causes)
-
-    def test_new_latest_write_is_a_different_cause(self):
-        handler = "x = add<Int>(n,1) " + self.nested("x = 1")
+    def test_required_value_failure_prevents_both_resolutions(self):
+        handler = f"resolve {OVERFLOW} {{ IntegerOverflow {{ let value: Int = {OVERFLOW} }} }}"
         with self.assertRaisesRegex(TypecheckError, "undeclared failures: IntegerOverflow"):
             compile(self.program(handler))
-        result, stdout = self.execute(self.program(handler, contract="IntegerOverflow"))
-        self.assertEqual(stdout, "1\n2\n")
-        first, second = result.failure_history
-        self.assertEqual(second.caused_by, first.event_id)
-        # Both handler activations see a successful write at runtime. Static
-        # analysis does not assume a transfer of proof between distinct writes.
-        self.assertEqual([first.status, second.status], [FailureStatus.RESOLVED] * 2)
+        result = run(self.program(handler, "IntegerOverflow"))
+        self.assertEqual([e.caused_by for e in result.unresolved_events], [None, 1, 2])
+        self.assertEqual(result.missing_value_error.cause_event_id, 3)
 
-    def test_independent_common_failure_and_normal_path(self):
-        handler = self.nested("x = 1")
-        common = "let a: Int = add<Int>(9007199254740991,1)"
+    def test_nested_value_recovery_records_only_value_handler(self):
+        handler = f"let inner: Int = resolve {OVERFLOW} {{ IntegerOverflow {{ return n }} }}"
+        result = run(self.program(handler, "IntegerOverflow"))
+        original, nested = result.failure_history
+        self.assertEqual(nested.caused_by, original.event_id)
+        recovery, = result.value_recoveries
+        self.assertEqual(recovery.failure_event_id, nested.event_id)
+        self.assertFalse(result.unresolved_events)
+
+    def test_independent_failure_and_normal_path(self):
         with self.assertRaisesRegex(TypecheckError, "undeclared failures: IntegerOverflow"):
-            compile(self.program(handler, common=common))
-        result, stdout = self.execute(self.program(handler, common=common, contract="IntegerOverflow"))
-        self.assertEqual(stdout, "1\n2\n")
+            compile(self.program(OVERFLOW))
+        result = run(self.program(OVERFLOW, "IntegerOverflow"))
         original, independent = result.failure_history
-        self.assertEqual(original.status, FailureStatus.RESOLVED)
-        self.assertEqual(independent.caused_by, original.event_id)
         self.assertEqual(result.unresolved_events, (independent,))
+        self.assertEqual(independent.caused_by, original.event_id)
+        self.assertIsNone(result.missing_value_error)
 
     def test_independent_failure_from_call_in_handler(self):
-        prefix = ("sig side() -> Int {failure {IntegerOverflow}} "
-                  "func side() {let ignored: Int = add<Int>(9007199254740991,1) return 0} ")
-        handler = "let unused: Int = side() " + self.nested("x = 1")
+        prefix = f"sig side() -> Int {{ failure {{IntegerOverflow}} }} func side() {{ {OVERFLOW} return 0 }} "
         with self.assertRaisesRegex(TypecheckError, "undeclared failures: IntegerOverflow"):
-            compile(prefix + self.program(handler))
+            compile(prefix + self.program("let unused: Int = side()"))
+        result = run(prefix + self.program("let unused: Int = side()", "IntegerOverflow"))
+        original, child = result.failure_history
+        self.assertEqual(result.unresolved_events, (child,))
+        self.assertEqual(child.caused_by, original.event_id)
 
-    def test_possible_no_value_parameter_is_not_a_guaranteed_write(self):
-        handler = self.nested("x = fallback")
-        source = self.program(handler).replace("sig f(Int)", "sig f(Int, Int)").replace(
-            "func f(n: Int)", "func f(n: Int, fallback: Int)")
-        source = source.split("print<Int>(f(")[0] + "print<Int>(f(9007199254740991,add<Int>(9007199254740991,1)))"
-        with self.assertRaisesRegex(TypecheckError, "undeclared failures: IntegerOverflow"):
-            compile(source)
+    def test_parameter_used_as_fallback_requires_successful_actual(self):
+        source = ("sig f(Int) -> Int { failure {IntegerOverflow} } "
+                  f"func f(n: Int) {{ return resolve {OVERFLOW} {{ IntegerOverflow {{ return n }} }} }} ")
+        result = run(source + f"var x: Int = f({OVERFLOW})")
+        self.assertEqual(len(result.call_frames), 1)
+        self.assertEqual(result.missing_value_error.cause_event_id, 1)
+        self.assertFalse(result.value_recoveries)
+        recovered = run(source + "var x: Int = f(5)")
+        self.assertEqual(recovered.environment["x"].value, 5)
+        self.assertFalse(recovered.unresolved_events)
