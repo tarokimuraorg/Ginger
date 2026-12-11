@@ -198,7 +198,7 @@ class CallInferenceTests(unittest.TestCase):
         self.assertEqual(diags.items, [])
         self.assertEqual(output(program), '999\n')
         for args in ['1.0,2.0', '1,2.0', '1.0,2']:
-            with self.assertRaisesRegex(TypecheckError, 'target expression has no declared or inferred'):
+            with self.assertRaisesRegex(TypecheckError, 'target signature does not declare'):
                 checked(f'resolve add<Float>({args}) '
                         '{ IntegerOverflow { print<Int>(999) } }')
         program, syms, bindings, _ = self.annotated('print<Float>(add<Float>(add<Int>(1,2),3.0))')
@@ -210,8 +210,7 @@ class CallInferenceTests(unittest.TestCase):
         body = 'func f() { return add<Int>(1,2) }\n'
         source = 'sig f() -> Float { failure { IntegerOverflow } }\n' + body
         self.assertEqual(output(checked(source + 'print<Float>(f())')[0]), '3.0\n')
-        with self.assertRaisesRegex(TypecheckError, 'undeclared failures: IntegerOverflow'):
-            checked('sig f() -> Float {}\n' + body)
+        checked('sig f() -> Float {}\n' + body)
         source = 'sig f() -> Float { failure { FloatOverflow, FloatUnderflow } }\nfunc f() { return add<Float>(1,2.0) }\nprint<Float>(f())'
         self.assertEqual(output(checked(source)[0]), '3.0\n')
 

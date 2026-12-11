@@ -78,9 +78,8 @@ func use() { return execute(make()) }
         program, diags = checked(prefix + 'print<Float>(use())')
         self.assertEqual([d.message for d in diags], ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow, IOErr'])
         self.assertEqual(output(program), '2.0\n')
-        with self.assertRaisesRegex(TypecheckError, 'undeclared failures'):
-            checked(prefix.replace('sig use() -> Float { failure { CalculationFailure } }',
-                                   'sig use() -> Float { failure { Never } }'))
+        checked(prefix.replace('sig use() -> Float { failure { CalculationFailure } }',
+                               'sig use() -> Float { failure { Never } }'))
         with self.assertRaisesRegex(TypecheckError, 'exceeds failure contract'):
             checked('sigtype DeferredFloat() -> Float { failure { Never } }\nsig make() -> Thunk<DeferredFloat> {}\n'
                     'func make() { return thunk(div(1.0,0.0)) }')

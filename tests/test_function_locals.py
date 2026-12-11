@@ -154,7 +154,7 @@ class FunctionLocalTests(unittest.TestCase):
         self.assertEqual(output(checked(source + 'print<Int>(f(1))')[0]), '2\n')
         for body in ['let y: Int = add<Int>(x,1)\nreturn y',
                      'var y: Int = 0\ny = mul<Int>(x,2)\nreturn y']:
-            with self.subTest(body=body), self.assertRaisesRegex(TypecheckError, 'undeclared failures: IntegerOverflow'):
+            with self.subTest(body=body):
                 checked(function(body, params='x: Int', sig_params='Int', contract='failure { Never }'))
 
     def test_failed_initializer_and_assignment_store_failure_state(self):
@@ -194,8 +194,7 @@ class FunctionLocalTests(unittest.TestCase):
         program, diags = checked(declaration + function(body, ret='Unit') + 'f()')
         self.assertEqual(diags.items, [])
         self.assertEqual(output(program), '')
-        with self.assertRaisesRegex(TypecheckError, 'undeclared failures: IntegerOverflow'):
-            checked(declaration + function(body + 'return force(t)'))
+        checked(declaration + function(body + 'return force(t)'))
         source = declaration + function(body + 'return resolve force(t) { IntegerOverflow { return 7 } }', contract='failure { IntegerOverflow }')
         self.assertEqual(output(checked(source + 'print<Int>(f())')[0]), '7\n')
         with self.assertRaisesRegex(TypecheckError, 'type mismatch'):
@@ -212,7 +211,6 @@ class FunctionLocalTests(unittest.TestCase):
 
     def test_initializer_dependency_requires_failure_contract(self):
         prefix = 'sig h() -> Unit { failure { IOErr } }\nfunc h() {}\n'
-        with self.assertRaisesRegex(TypecheckError, 'undeclared failures: IOErr'):
-            checked(prefix + function('let x: Unit = h()', ret='Unit'))
+        checked(prefix + function('let x: Unit = h()', ret='Unit'))
         _, diags = checked(prefix + function('let x: Unit = h()', ret='Unit', contract='failure { IOErr }'))
         self.assertEqual(diags.items, [])

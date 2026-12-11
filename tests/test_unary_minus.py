@@ -132,8 +132,7 @@ class UnaryMinusTests(unittest.TestCase):
         source = FLOAT_IDENTITY + ('sig risky() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
                   'func risky() { return resolve div(1.0, 0.0) { DivideByZero { return 8.0 } } }\n'
                   'sig f() -> Float { %s }\nfunc f() { return identity((-(risky()))) }\n')
-        with self.assertRaisesRegex(TypecheckError, 'undeclared failures: DivideByZero'):
-            checked(source % '')
+        checked(source % '')
         program, diags = checked((source % 'failure { DivideByZero, FloatOverflow, FloatUnderflow }') +
                                  'print<Float>(f())')
         self.assertEqual([d.message for d in diags], ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow'])

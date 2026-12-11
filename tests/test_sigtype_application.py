@@ -97,8 +97,7 @@ let b: Int = second(2)"""
         contract = ("(T,T) -> T {require T guarantees Addable "
                     "failure {IntegerOverflow when T in BoundedArithmetic}}")
         for declaration in self.generic_forms(contract):
-            with self.subTest(declaration=declaration), self.assertRaisesRegex(
-                    TypecheckError, "undeclared failures: FloatOverflow when T in FiniteArithmetic, StringOverflow when T in BoundedString"):
+            with self.subTest(declaration=declaration):
                 run(declaration + " func calculate(x:T,y:T) {return add<T>(x,y)}")
 
     def test_guarantee_dispatch_and_arity(self):
@@ -146,8 +145,9 @@ let b: Int = second(2)"""
                 run(definitions + first + "\n" + second)
 
     def test_implementation_mismatches(self):
-        for params, expr in [("", "1"), ("x: Float", "1"), ("x: Int", "1.5"),
-                             ("x: Int", "add<Int>(x,1)")]:
+        self.equivalent_value("(Int) -> Int { failure { Never } }",
+                              "func calculate(x: Int) { return add<Int>(x,1) } let result:Int = calculate(1)", 2)
+        for params, expr in [("", "1"), ("x: Float", "1"), ("x: Int", "1.5")]:
             self.equivalent_error("(Int) -> Int { failure { Never } }",
                                   f"func calculate({params}) {{ return {expr} }}")
         self.equivalent_error("(Int) -> Int {}", "func calculate(x: Float) { return x }")

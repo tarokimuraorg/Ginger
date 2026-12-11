@@ -170,7 +170,7 @@ var b: Int = force(a)
 
 1. `parse`: 字句解析・構文解析を行い、AST（構文木）を生成します。
 2. `lower`: 中置演算子式を `add`・`sub`・`mul`・`div`、単項マイナスを `neg` の呼び出しへ変換します。
-3. `typecheck`: 標準 JSON catalog とソースの宣言を基に、型・宣言の対応・制約、通常ユーザー関数の failure 上限契約、対象式の failure 契約に基づく resolve 資格を検査し、handler の効果を反映したトップレベルの未処理 failure を警告します。builtin の実装契約には後述の検証境界があります。
+3. `typecheck`: 標準 JSON catalog とソースの宣言を基に、型・宣言の対応・制約、対象関数の具体化済み failure 宣言に基づく resolve 資格を検査し、handler の効果を反映したトップレベルの未処理 failure を警告します。builtin の実装契約には後述の検証境界があります。
 4. `eval`: ユーザー定義関数や Python の builtin 実装で評価します。
 
 `compile(src)` は型検査済み AST を返し、`execute(prog)` が評価します。`run(src)` は両方を実行します。型検査の通過だけで、未完成部分を含むすべての実行時契約が保証されるわけではありません。
@@ -190,7 +190,7 @@ var b: Int = force(a)
 | `register` | TypeGroupへの所属型の追加（演算能力は追加しない） |
 | `typegroup` | concrete type identity の集合と `require T in Group` による所属検査 |
 | `failureset` | 発生可能なfailureの集合（型引数・条件付きfailureに対応） |
-| `failure` / `resolve` | 無条件・guarantee 条件付きの failure 上限契約、対象式に基づく handler の資格検査、未処理警告 |
+| `failure` / `resolve` | 無条件・条件付きの failure 宣言、対象関数の宣言に基づく handler の資格検査、未処理警告 |
 | `Thunk` / `thunk` / `force` | 式の遅延評価と強制評価 |
 | 標準 JSON catalog | 数値演算・変換・比較・出力・遅延評価の宣言を自動注入 |
 
@@ -253,9 +253,9 @@ print<Float>(x)
 
 **generic 演算の failure 契約:** add / sub / mul は `failure { IntegerOverflow when T in BoundedArithmetic }` と `failure { FloatOverflow when T in FiniteArithmetic }` を公開し、mul だけが `failure { FloatUnderflow when T in FiniteArithmetic }` を追加します。T = Int なら `{IntegerOverflow}`、T = Float の add / sub は `{FloatOverflow}`、mul は `{FloatOverflow, FloatUnderflow}` です。add はさらに `StringOverflow when T in BoundedString` を宣言し、標準の BoundedString には String が所属します。div は `{DivideByZero, FloatOverflow, FloatUnderflow}` を公開します。引数式の failure は別途合算します。FiniteArithmetic / BoundedArithmetic は TypeGroup であり、演算能力とは独立し、標準登録は Float / Int のみです。Int64 算術は未対応です。
 
-`ginger/builtin.py` の `INT_ARITHMETIC_FAILURES`・`FLOAT_ARITHMETIC_FAILURES` と `builtin_failure_contract` は、`core.int.add/sub/mul` と `core.float.add/sub/mul/div` が実際に送出する failure の runtime 検証に引き続き使用します。caller-visible な条件付き宣言と Python 実装の契約は別に保持します。条件付き宣言に表現されていない実装由来 failure は、選択された具体実装から静的 effect に合算し、generic 本体では同じ guarantee / method に登録された実装だけを保守的に合算します。式全体の effect には引数評価の failure も含むため、Float binding の initializer でも、その引数が IntegerOverflow を起こす式なら resolve の対象に指定できます。
+`ginger/builtin.py` の `INT_ARITHMETIC_FAILURES`・`FLOAT_ARITHMETIC_FAILURES` と `builtin_failure_contract` は、`core.int.add/sub/mul` と `core.float.add/sub/mul/div` が実際に送出する failure の runtime 検証に引き続き使用します。caller-visible な条件付き宣言と Python 実装の契約は別に保持します。条件付き宣言に表現されていない実装由来 failure は、選択された具体実装から静的 effect に合算し、generic 本体では同じ guarantee / method に登録された実装だけを保守的に合算します。式全体の effect は引数評価も含み、未処理警告や Thunk の潜在契約の検査に使います。
 
-型に基づく契約なので `add<Int>(1,2)` も IntegerOverflow の可能性を持ちます。値に基づく除外はしません。resolve 資格検査、関数の `inferred_failures ⊆ declared_failures` 検査、failureset、Thunk の latent failure に統合しています。余分な failure をユーザー関数が宣言する既存ルールは維持し、その宣言は呼び出し側でも有効です。
+型に基づく契約なので `add<Int>(1,2)` も IntegerOverflow の可能性を持ちます。値に基づく除外はしません。resolve 資格検査、failureset、Thunk の latent failure に統合しています。余分な failure をユーザー関数が宣言する既存ルールは維持し、その宣言は呼び出し側でも有効です。
 
 ```ginger
 sigtype DeferredInt() -> Int { failure { IntegerOverflow } }
@@ -528,7 +528,7 @@ var result: Int = increment(9007199254740991)
 print<Int>(result)
 ```
 
-`failure { Never }` に置き換えると IntegerOverflow の上限違反です。`return add<Int>(x,1)` に宣言戻り値型を渡す推論は行いません。型変数は指定された型引数に束縛します。ローカルにも `Thunk<DeferredInt>` などを保存でき、latent failure・force・作成時の環境スナップショットは既存の Thunk 規則を維持します。
+`failure { Never }` に置き換えてもコンパイルできますが、この関数の呼び出しで IntegerOverflow handler を指定すると型エラーになります。`return add<Int>(x,1)` に宣言戻り値型を渡す推論は行いません。型変数は指定された型引数に束縛します。ローカルにも `Thunk<DeferredInt>` などを保存でき、latent failure・force・作成時の環境スナップショットは既存の Thunk 規則を維持します。
 
 ## 名前解決と名前の衝突
 
@@ -742,6 +742,10 @@ catalog の `failures` は従来の文字列と条件付き object を混在で�
 
 ## failure と resolve
 
+ユーザー関数の `sig.failure` は、その呼び出しを対象とする `resolve` で指定できる handler の集合です。式形式・文形式とも、型引数と制約を適用した宣言を参照します。関数本体に failure の発生経路がなくても宣言した handler を使えます。引数や本体だけにある failure は handler の資格を与えません。`force(t)` では `t` の sigtype に宣言された潜在 failure を参照します。
+
+第1段階では、たとえば空の failure 宣言を持つ関数から `div(x, 0.0)` を返す定義もコンパイルできます。実行時には未宣言 failure が関数境界で `FailureContractViolation` になる場合があります。引数評価で値が欠けた場合も、外側の handler に到達する前に `MissingValueError` で停止し得ます。関数間の failure 伝播と引数評価の回復は次段階の課題です。
+
 値が必要な場所では、式形式の handler が対象式と互換な代替値を返します。
 
 ```ginger
@@ -766,7 +770,6 @@ resolve add<Int>(9007199254740991, 1) {
 
 Ginger の属性構文はすべて廃止しました。`@attr.io`、`@attr.handled` および汎用の `@attr.<name>` 構文は使用できず、通常の構文エラーになります。IO 操作に属性宣言は不要です。旧コードは属性を削除し、failure の扱いは通常の failure 契約と必要に応じた 対象式の resolve で記述してください。Catalog JSON の sig に `attrs` キーがある場合も、空配列を含め明示的に拒否します。
 
-failure の種類を指定しない runtime の握りつぶし、呼び出し先の静的 failure の除去、自身・直接依存・間接依存を理由とする上限契約検証の保留は行いません。`FAILURE_CONTRACT_DEFERRED` の note も生成しません。builtin の宣言を信頼する既存の検証境界は引き続き存在します。
 
 旧仕様では Phase 1 で `@attr.handled` を廃止した後も、宣言メタデータとして `@attr.io` と汎用属性構文を維持していました。現在はそれらも廃止し、AST・属性レジストリ・属性検証から撤去しています。
 
@@ -942,8 +945,8 @@ Addableの操作能力とTypeGroup所属は独立し、登録によってbuiltin
 複数型引数、未定義集合・TypeGroup、スコープ外の型変数を拒否します。
 同名の引数なし／ジェネリック宣言によるオーバーロードや、集合の入れ子参照は許可しません。
 
-集合名自体は FailureId ではなく、resolve の handler 名には使用できません。対象式の
-契約に基づいて静的に発生しうる個別の FailureId を指定してください。集合演算は未導入です。`@attr.handled` は上記 Phase 1 で廃止しました。
+集合名自体は FailureId ではなく、resolve の handler 名には使用できません。対象関数の
+具体化済み宣言に含まれる個別の FailureId を指定してください。集合演算は未導入です。`@attr.handled` は上記 Phase 1 で廃止しました。
 
 ## runtime failure 契約検証（Phase 7）
 

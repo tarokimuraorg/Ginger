@@ -1,5 +1,4 @@
 import re
-from itertools import product
 from dataclasses import dataclass, replace
 from typing import Dict, Optional, Sequence
 from .errors import TypecheckError
@@ -153,76 +152,6 @@ def _requirements_allow_bindings(requirements, bindings, syms):
     return True
 
 
-def _conditional_declarations_cover_unconditional(failure_id, declared, requires, syms):
-    """Prove every admissible instantiation satisfies *some* declaration.
-
-    Only explicit finite RequireIn bounds establish a closed candidate space.
-    Check the structural declared subject under each concrete assignment,
-    rather than assuming that only a bare U can cover an unconditional effect.
-    Unknown variables and incomplete/large domains never discharge a failure.
-    """
-    conditions = [clause for clause in declared.conditional
-                  if clause.failure_id == failure_id]
-    if not conditions:
-        return False
-
-    def subject_variables(subject):
-        if isinstance(subject, str):
-            return {subject}
-        if not isinstance(subject, TypeRef):
-            return set()
-        if subject.symbolic:
-            return {subject.name}
-        result = set()
-        for argument in (*subject.args, *subject.sigtype_args):
-            result.update(subject_variables(argument))
-        return result
-
-    mentioned = set().union(*(subject_variables(c.type_var) for c in conditions))
-    bounds = {}
-    for req in requires:
-        if (isinstance(req, RequireIn) and isinstance(req.type_var, str)
-                and req.type_var in mentioned):
-            bounds.setdefault(req.type_var, []).append(
-                syms.typegroups[req.group_name])
-    if not bounds:
-        return False
-
-    domains = []
-    for variable in sorted(bounds):
-        domain = set.intersection(*(set(group) for group in bounds[variable]))
-        if not domain:
-            return False  # Do not prove coverage from an empty candidate set.
-        domains.append((variable, tuple(domain)))
-
-    # Avoid a combinatorial explosion in static checking. An unproven
-    # conditional must be retained, never treated as impossible.
-    combinations = 1
-    for _, domain in domains:
-        combinations *= len(domain)
-        if combinations > 1024:
-            return False
-
-    viable = False
-    for values in product(*(domain for _, domain in domains)):
-        binding_keys = dict(zip((name for name, _ in domains), values))
-        if not _requirements_allow_bindings(requires, binding_keys, syms):
-            continue
-        viable = True
-        replacements = {
-            name: type_from_identity(key) for name, key in binding_keys.items()
-        }
-        def clause_matches(clause):
-            subject = (TypeRef(clause.type_var, declared_variable=True)
-                       if isinstance(clause.type_var, str) else clause.type_var)
-            concrete = bind_type(subject, replacements)
-            return (not contains_variable(concrete)
-                    and clause.matches(type_identity_key(concrete), syms.typegroups))
-        if not any(clause_matches(clause) for clause in conditions):
-            return False
-    return viable
-
-
 def reachable_signature_contract(contract, requirements, syms):
     clauses = set()
     for clause in contract.conditional:
@@ -285,6 +214,24 @@ def type_from_identity(key):
     return TypeRef(name, tuple(type_from_identity(arg) for arg in args))
 
 
+def declared_call_contract(call, env, syms):
+    if call.callee == "thunk":
+        return FailureContract()
+    if call.callee == "force":
+        # The operand's sigtype declares the failures exposed by forcing it.
+        arg = call.args[0].expr
+        typ = syms.expression_types.get(id(arg))
+        if typ is None:
+            typ = type_expr(arg, None, env, syms)
+        return latent_contract(normalize_types(typ, syms.failuresets))
+    if id(call) not in syms.resolved_calls:
+        type_expr(call, None, env, syms)
+    resolved = syms.resolved_calls[id(call)]
+    callee_eff = substitute_contract(signature_contract(syms, call.callee),
+                                     resolved.type_bindings, syms.typegroups)
+    return reachable_signature_contract(callee_eff, resolved.caller_requirements, syms)
+
+
 def symbolic_effect_call(call: CallExpr, env: Dict[str, Binding], syms) -> FailureContract:
 
     if call.callee not in syms.sigs:
@@ -295,11 +242,7 @@ def symbolic_effect_call(call: CallExpr, env: Dict[str, Binding], syms) -> Failu
         return FailureContract()
     if call.callee == "force":
         arg = call.args[0].expr
-        # Use the type checked with its original context, including generic calls.
-        typ = syms.expression_types.get(id(arg))
-        if typ is None:
-            typ = type_expr(arg, None, env, syms)
-        contract = latent_contract(normalize_types(typ, syms.failuresets))
+        contract = declared_call_contract(call, env, syms)
         return union_contracts(symbolic_effect_expr(arg, env, syms), contract)
 
     if len(call.args) != len(sig.params):
@@ -314,12 +257,8 @@ def symbolic_effect_call(call: CallExpr, env: Dict[str, Binding], syms) -> Failu
         # pos only
         arg_effects.append(symbolic_effect_expr(a.expr, env, syms))
 
-    if id(call) not in syms.resolved_calls:
-        type_expr(call, None, env, syms)
+    callee_eff = declared_call_contract(call, env, syms)
     resolved = syms.resolved_calls[id(call)]
-    callee_eff = substitute_contract(signature_contract(syms, call.callee),
-                                     resolved.type_bindings, syms.typegroups)
-    callee_eff = reachable_signature_contract(callee_eff, resolved.caller_requirements, syms)
     if call.callee not in syms.funcs:
         implementation_effect = builtin_failure_contract(
             EMPTY_FAILURES, resolved.implementation, direct_builtin=sig.builtin is not None)
@@ -374,7 +313,10 @@ def resolve_typeref(t: TypeRef, tmap: Dict[str, TypeRef], typegroups=None) -> Ty
 # Typechecking
 # =====================
 
-def resolve_failure_ids(item, possible):
+def resolve_failure_ids(item, env, syms):
+    if not isinstance(item.expr, CallExpr):
+        raise TypecheckError("resolve target expression must be a function call")
+    possible = declared_call_contract(item.expr, env, syms).potential_failures()
     resolve_failures = set()
     for handler in item.handlers:
         try:
@@ -384,7 +326,7 @@ def resolve_failure_ids(item, possible):
         if fid in resolve_failures:
             raise TypecheckError(f"duplicate failure '{handler.failure_name}' in resolve")
         if fid not in possible:
-            raise TypecheckError(f"target expression has no declared or inferred {fid.value} failure")
+            raise TypecheckError(f"target signature does not declare {fid.value} failure")
         resolve_failures.add(fid)
     return resolve_failures
 
@@ -482,8 +424,6 @@ def typecheck_func_bodies(syms) -> None:
                 f"func '{item.name}' return type mismatch: sig expects '{sig.ret.name}', got '{first}'"
             )
 
-    # Keep all existing type checks (including unreachable statements) ahead of effects.
-    typecheck_func_failures(syms)
 
 
 def handler_may_abort(statements, env, syms):
@@ -514,7 +454,7 @@ def analyze_local_statements(statements, env, syms, check=None, *, preserve_occu
             if check:
                 check(ExprStmt(st.expr), env)
             contract = symbolic_effect_expr(st.expr, env, syms)
-            handled = resolve_failure_ids(st, contract.potential_failures())
+            handled = resolve_failure_ids(st, env, syms)
             for handler in st.handlers:
                 def check_child(child, local):
                     if isinstance(child, AssignStmt) and child.name in env:
@@ -552,36 +492,6 @@ def analyze_local_statements(statements, env, syms, check=None, *, preserve_occu
     return union_contracts(*effects)
 
 
-def typecheck_func_failures(syms) -> None:
-    for fname, func in syms.funcs.items():
-        env = {p.name: Binding(ty=p.typ, mutable=False) for p in func.params}
-        inferred_failures = analyze_local_statements(func.body.stmts, env, syms)
-        declared_failures = signature_contract(syms, fname)
-        missing = uncovered_contract(inferred_failures, declared_failures, syms.typegroups)
-        if missing.unconditional:
-            # A callee's unconditional failure may be conditional at a generic
-            # caller when the caller admits only a proven finite set of types.
-            # Keep it unless every reachable type is covered by the declaration.
-            remaining = frozenset(
-                fid for fid in missing.unconditional
-                if not _conditional_declarations_cover_unconditional(
-                    fid, declared_failures, syms.sigs[fname].requires, syms))
-            missing = FailureContract(remaining, missing.conditional)
-        if missing.potential_failures():
-            def describe(contract):
-                names = [f.value for f in contract.unconditional]
-                names += [f"{c.failure_id.value} when {c.type_var} in {c.group_name}"
-                          for c in contract.conditional if not isinstance(c, CandidateFailure)]
-                names += [f"{c.failure_id.value} when {c.type_var} is {c.concrete_type}"
-                          for c in contract.conditional if isinstance(c, CandidateFailure)]
-                return ", ".join(sorted(names)) or "Never"
-            names = describe(missing)
-            declared = describe(declared_failures)
-            raise TypecheckError(
-                f"func '{fname}' may propagate undeclared failures: {names}; "
-                f"declared failures: {declared}"
-            )
-
 def type_expr(expr, expected, env, syms, requirements=()):
     typ = _type_expr(expr, expected, env, syms, requirements)
     if expected is not None and not compatible(typ, expected):
@@ -594,7 +504,7 @@ def _type_expr(expr: Expr, expected: Optional[TypeRef], env: Dict[str, Binding],
 
     if isinstance(expr, ResolveExpr):
         typ = type_expr(expr.expr, expected, env, syms, requirements)
-        resolve_failure_ids(expr, effect_expr(expr.expr, env, syms))
+        resolve_failure_ids(expr, env, syms)
         for handler in expr.handlers:
             if not any(isinstance(st, HandlerReturnStmt) for st in handler.body.stmts):
                 raise TypecheckError(f"resolve expression handler '{handler.failure_name}' requires return")

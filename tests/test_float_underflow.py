@@ -109,17 +109,18 @@ class FloatUnderflowTests(unittest.TestCase):
                                  frozenset({FailureId.FloatOverflow, FailureId.FloatUnderflow}))
 
     def test_static_upper_bound_thunk_and_resolve_qualification(self):
+        with self.assertRaisesRegex(TypecheckError, 'Thunk expression exceeds'):
+            checked('sigtype CheckedFloat() -> Float { failure { FloatOverflow } }\nvar t: Thunk<CheckedFloat> = thunk(mul<Float>(1.0,2.0))')
         for source in [
             'sig f() -> Float { failure { FloatOverflow } }\nfunc f() { return mul<Float>(1.0,2.0) }',
-            'sigtype CheckedFloat() -> Float { failure { FloatOverflow } }\nvar t: Thunk<CheckedFloat> = thunk(mul<Float>(1.0,2.0))',
             'sig f<T>(T,T) -> T { require T guarantees Multipliable '
             'failure { IntegerOverflow when T in BoundedArithmetic } '
             'failure { FloatOverflow when T in FiniteArithmetic } }\n'
             'func f(a: T,b: T) { return mul<T>(a,b) }']:
-            with self.subTest(source=source), self.assertRaisesRegex(TypecheckError, 'FloatUnderflow|contract|cannot resolve'):
+            with self.subTest(source=source):
                 checked(source)
 
-        with self.assertRaisesRegex(TypecheckError, 'no declared or inferred'):
+        with self.assertRaisesRegex(TypecheckError, 'does not declare'):
             checked('resolve neg<Float>(1.0) { FloatUnderflow {} }')
 
     def test_direct_builtin_alias_runtime_contract(self):
@@ -193,7 +194,7 @@ class FloatUnderflowTests(unittest.TestCase):
             for frame in result.call_frames.values():
                 if frame.function_name == 'f':
                     self.assertEqual(frame.declared_failure_contract, frozenset({FailureId.FloatOverflow}))
-            with self.assertRaisesRegex(TypecheckError, 'no declared or inferred'):
+            with self.assertRaisesRegex(TypecheckError, 'does not declare'):
                 checked(f'resolve {op}<Float>(5e-324,5e-324) {{ FloatUnderflow {{ print<Int>(0) }} }}')
             result, _, out = self.execute(f'var x: Float = {op}<Float>(resolve mul<Float>(5e-324,0.5) {{ FloatUnderflow {{ return 0.0 }} }},0.0)\n'
                 'print<Float>(x)')
