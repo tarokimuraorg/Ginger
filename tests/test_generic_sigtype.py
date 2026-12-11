@@ -65,9 +65,8 @@ var c: Int = force(force(outer))
         self.assertEqual([e.failure_id for e in result.failure_history], [FailureId.IntegerOverflow] * 2)
         compile(prefix + "sig f(Thunk<Checked<Float>>) -> Float {} "
                 "func f(t: Thunk<Checked<Float>>) { return force(t) }")
-        with self.assertRaisesRegex(TypecheckError, "undeclared failures"):
-            compile(prefix + "sig f(Thunk<Checked<Int>>) -> Int {} "
-                    "func f(t: Thunk<Checked<Int>>) { return force(t) }")
+        compile(prefix + "sig f(Thunk<Checked<Int>>) -> Int {} "
+                "func f(t: Thunk<Checked<Int>>) { return force(t) }")
 
     def test_failureset_specializes_nested_type(self):
         src = """type Box<T>

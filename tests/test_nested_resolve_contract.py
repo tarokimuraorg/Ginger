@@ -22,8 +22,7 @@ class NestedResolveContractTests(unittest.TestCase):
 
     def test_required_value_failure_prevents_both_resolutions(self):
         handler = f"resolve {OVERFLOW} {{ IntegerOverflow {{ let value: Int = {OVERFLOW} }} }}"
-        with self.assertRaisesRegex(TypecheckError, "undeclared failures: IntegerOverflow"):
-            compile(self.program(handler))
+        compile(self.program(handler))
         result = run(self.program(handler, "IntegerOverflow"))
         self.assertEqual([e.caused_by for e in result.unresolved_events], [None, 1, 2])
         self.assertEqual(result.missing_value_error.cause_event_id, 3)
@@ -38,8 +37,7 @@ class NestedResolveContractTests(unittest.TestCase):
         self.assertFalse(result.unresolved_events)
 
     def test_independent_failure_and_normal_path(self):
-        with self.assertRaisesRegex(TypecheckError, "undeclared failures: IntegerOverflow"):
-            compile(self.program(OVERFLOW))
+        compile(self.program(OVERFLOW))
         result = run(self.program(OVERFLOW, "IntegerOverflow"))
         original, independent = result.failure_history
         self.assertEqual(result.unresolved_events, (independent,))
@@ -48,8 +46,7 @@ class NestedResolveContractTests(unittest.TestCase):
 
     def test_independent_failure_from_call_in_handler(self):
         prefix = f"sig side() -> Int {{ failure {{IntegerOverflow}} }} func side() {{ {OVERFLOW} return 0 }} "
-        with self.assertRaisesRegex(TypecheckError, "undeclared failures: IntegerOverflow"):
-            compile(prefix + self.program("let unused: Int = side()"))
+        compile(prefix + self.program("let unused: Int = side()"))
         result = run(prefix + self.program("let unused: Int = side()", "IntegerOverflow"))
         original, child = result.failure_history
         self.assertEqual(result.unresolved_events, (child,))

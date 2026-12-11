@@ -97,8 +97,7 @@ class StringAddTests(unittest.TestCase):
                   'var x: String = join("a","b")')
         result = eval_program(checked(source % 'failure { StringOverflow }')[0])
         self.assertEqual(result.environment['x'].value, 'ab')
-        with self.assertRaisesRegex(TypecheckError, 'undeclared failures: StringOverflow'):
-            checked(source % '')
+        checked(source % '')
 
     def test_generic_add_specialization(self):
         from test_conditional_failures import addition

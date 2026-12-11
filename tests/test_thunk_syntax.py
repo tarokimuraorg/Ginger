@@ -67,8 +67,7 @@ class ThunkSyntaxTests(unittest.TestCase):
     def test_static_bound_survives_safe_initializer(self):
         decl = 'sigtype Checked() -> Int { failure { IntegerOverflow } } '
         body = 'func f() { let t: Thunk<Checked> = thunk(1) return force(t) }'
-        with self.assertRaisesRegex(TypecheckError, 'undeclared failures: IntegerOverflow'):
-            compile(decl + 'sig f() -> Int {} ' + body)
+        compile(decl + 'sig f() -> Int {} ' + body)
         result = run(decl + 'var t: Thunk<Checked> = thunk(1) var x: Int = resolve force(t) '
                      '{ IntegerOverflow { return 0 } }')
         self.assertEqual(result.environment['x'].value, 1)

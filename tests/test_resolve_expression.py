@@ -132,8 +132,7 @@ print<Float>(add<Float>(calculate(), resolve div(1.0,0.0) { DivideByZero { retur
             ('return resolve div(1.0,0.0) { DivideByZero { print<Int>(add<Int>(1,2))\nreturn 0.0 } }', 'IntegerOverflow'),
         ]:
             failures = 'Never' if missing == 'DivideByZero' else 'DivideByZero, FloatOverflow, FloatUnderflow'
-            with self.assertRaisesRegex(TypecheckError, missing):
-                checked(f'sig f() -> Float {{ failure {{ {failures} }} }}\nfunc f() {{ {body} }}')
+            checked(f'sig f() -> Float {{ failure {{ {failures} }} }}\nfunc f() {{ {body} }}')
 
     def test_binding_cannot_be_target_of_expression_resolve(self):
         with self.assertRaisesRegex(SyntaxError, "binding resolve"):

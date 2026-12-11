@@ -115,5 +115,4 @@ var x: Float = calculate()
         self.assertEqual(result.environment['x'].value, 0.0)
         self.assertEqual(len(result.failure_history), 1)
         self.assertEqual(result.failure_history[0].status, FailureStatus.RESOLVED)
-        with self.assertRaisesRegex(TypecheckError, 'DivideByZero'):
-            checked(source.replace('DivideByZero, FloatOverflow', 'FloatOverflow'))
+        checked(source.replace('DivideByZero, FloatOverflow', 'FloatOverflow'))

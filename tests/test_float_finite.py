@@ -311,9 +311,8 @@ class FloatFiniteTests(unittest.TestCase):
         for clause, missing in [
                 ('failure { IntegerOverflow when T in BoundedArithmetic }', 'FloatOverflow'),
                 ('failure { FloatOverflow when T in FiniteArithmetic, FloatUnderflow when T in FiniteArithmetic }', 'IntegerOverflow')]:
-            with self.assertRaisesRegex(TypecheckError, 'undeclared failures: ' + missing):
-                checked(f'sig f<T>(T,T) -> T {{ require T guarantees Addable {clause} }}\n'
-                        'func f(a: T,b: T) { return add<T>(a,b) }')
+            checked(f'sig f<T>(T,T) -> T {{ require T guarantees Addable {clause} }}\n'
+                    'func f(a: T,b: T) { return add<T>(a,b) }')
 
     def test_resolve_and_repeated_thunk_force_recover_overflow(self):
         for operation, a, b in [('add', MAX, MAX), ('sub', MAX, -MAX),

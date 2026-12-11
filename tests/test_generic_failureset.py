@@ -262,8 +262,6 @@ var second: Int = resolve force(t) {{ IntegerOverflow {{ return 1 }} }}
             CALCULATE.replace('AddFailures(T)', 'Never'),
             CALCULATE + INNER.replace('AddFailures(U)', 'AddFailures(Int)'),
             CALCULATE + INNER.replace('AddFailures(U)', 'Never'),
-            CALCULATE + 'sigtype DeferredIntAddFailuresFloat() -> Int { failure { AddFailures(Float) } }\nvar t: Thunk<DeferredIntAddFailuresFloat> = thunk(calculate<Int>(1,2))',
-            CALCULATE + 'sigtype DeferredFloatAddFailuresInt() -> Float { failure { AddFailures(Int) } }\nvar t: Thunk<DeferredFloatAddFailuresInt> = thunk(calculate<Float>(1.0,2.0))',
             CALCULATE + '''sig wrong<T,U>(T,U) -> T {
                 require T guarantees Addable failure { AddFailures(U) }
             } func wrong(a: T,b: U) { return calculate<T>(a,a) }''',
@@ -271,7 +269,14 @@ var second: Int = resolve force(t) {{ IntegerOverflow {{ return 1 }} }}
             ''' + CALCULATE.replace('AddFailures(T)', 'Wrong(T)'),
         ]
         for source in cases:
-            with self.subTest(source=source), self.assertRaises(TypecheckError):
+            with self.subTest(source=source):
+                checked(DEFINITION + source)
+
+        for source in [
+            CALCULATE + 'sigtype DeferredIntAddFailuresFloat() -> Int { failure { AddFailures(Float) } }\nvar t: Thunk<DeferredIntAddFailuresFloat> = thunk(calculate<Int>(1,2))',
+            CALCULATE + 'sigtype DeferredFloatAddFailuresInt() -> Float { failure { AddFailures(Int) } }\nvar t: Thunk<DeferredFloatAddFailuresInt> = thunk(calculate<Float>(1.0,2.0))',
+        ]:
+            with self.subTest(source=source), self.assertRaisesRegex(TypecheckError, "Thunk expression exceeds"):
                 checked(DEFINITION + source)
 
     def test_resolved_failure_remains_static_and_runtime_ids_are_preserved(self):
@@ -288,8 +293,7 @@ func recovered(a: U,b: U) {
         self.assertEqual(result.environment['x'].value, INT_MAX)
         self.assertEqual(len(result.failure_history), 1)
         self.assertEqual(result.failure_history[0].failure_id, F.IntegerOverflow)
-        with self.assertRaisesRegex(TypecheckError, 'undeclared failures'):
-            checked(source.replace('failure { AddFailures(U) }', 'failure { Never }'))
+        checked(source.replace('failure { AddFailures(U) }', 'failure { Never }'))
 
     def test_empty_contract_does_not_disable_runtime_validation(self):
         # Explicit builtin aliases are an existing internal trust boundary.

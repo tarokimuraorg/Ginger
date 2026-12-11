@@ -154,7 +154,7 @@ class ResolveTests(unittest.TestCase):
             checked('resolve add<Int>(1,2) { DivideByZero {} }')
 
     def test_handler_effects_do_not_extend_target_eligibility(self):
-        with self.assertRaisesRegex(TypecheckError, "no declared or inferred DivideByZero"):
+        with self.assertRaisesRegex(TypecheckError, "does not declare DivideByZero"):
             checked("resolve add<Int>(1,2) { IntegerOverflow { div(1.0,0.0) } DivideByZero {} }")
 
     def test_handler_checks_mutability_and_types(self):

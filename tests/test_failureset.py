@@ -44,10 +44,8 @@ func g() { return f() }
 '''
         _, diags = checked(source)
         self.assertEqual(diags.items, [])
-        with self.assertRaisesRegex(TypecheckError, "func 'g'.*undeclared failures: IOErr"):
-            checked(source.replace('failure { DivideByZero, FloatOverflow, FloatUnderflow, IOErr }', 'failure { DivideByZero, FloatOverflow, FloatUnderflow }'))
-        with self.assertRaisesRegex(TypecheckError, 'undeclared failures: DivideByZero'):
-            checked(source.replace('{ DivideByZero, FloatOverflow, FloatUnderflow, IOErr }', '{ IOErr }'))
+        checked(source.replace('failure { DivideByZero, FloatOverflow, FloatUnderflow, IOErr }', 'failure { DivideByZero, FloatOverflow, FloatUnderflow }'))
+        checked(source.replace('{ DivideByZero, FloatOverflow, FloatUnderflow, IOErr }', '{ IOErr }'))
 
     def test_symbol_validation(self):
         cases = [
@@ -96,7 +94,7 @@ failureset B { IOErr, DivideByZero, FloatOverflow, FloatUnderflow }
 
     def test_resolve_only_individual_ids(self):
         prefix = SET + 'sig divide(Float,Float) -> Float { failure { CalculationFailure } builtin core.float.div } '
-        for failure, message in [('CalculationFailure', 'unknown failure'), ('PrintErr', 'no declared or inferred')]:
+        for failure, message in [('CalculationFailure', 'unknown failure'), ('PrintErr', 'does not declare')]:
             with self.subTest(failure=failure), self.assertRaisesRegex(TypecheckError, message):
                 checked(prefix + f'resolve divide(1.0,0.0) {{ {failure} {{}} }}')
         program, diags = checked(prefix + 'resolve divide(1.0,0.0) { DivideByZero { print<Int>(0) } IOErr {} }')

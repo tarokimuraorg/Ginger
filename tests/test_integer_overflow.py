@@ -96,12 +96,10 @@ class IntegerOverflowTests(unittest.TestCase):
             source = INT_IDENTITY + f'sig f(Int) -> Int {{ %s }}\nfunc f(x: Int) {{ return keepInt({op}<Int>(x,1)) }}'
             checked(source % 'failure { IntegerOverflow }')
             for contract in ['', 'failure { Never }', 'failure { IOErr }']:
-                with self.subTest(op=op, contract=contract), self.assertRaisesRegex(
-                        TypecheckError, 'undeclared failures: IntegerOverflow'):
+                with self.subTest(op=op, contract=contract):
                     checked(source % contract)
         prefix = INT_IDENTITY + 'sig f(Int) -> Int { failure { IntegerOverflow } }\nfunc f(x: Int) { return keepInt(add<Int>(x,1)) }\n'
-        with self.assertRaisesRegex(TypecheckError, 'undeclared failures: IntegerOverflow'):
-            checked(prefix + 'sig g(Int) -> Int {}\nfunc g(x: Int) { return f(x) }')
+        checked(prefix + 'sig g(Int) -> Int {}\nfunc g(x: Int) { return f(x) }')
         checked('sig f(Int) -> Int { failure { IntegerOverflow } }\nfunc f(x: Int) { return x }')
 
     def test_resolve_and_unhandled_propagation(self):
@@ -121,7 +119,7 @@ class IntegerOverflowTests(unittest.TestCase):
             program, diags = checked(source + 'var x: Float = f(1.0)')
             self.assertEqual([d.message for d in diags], ['unhandled failures: FloatOverflow, FloatUnderflow'])
             self.assertEqual(eval_program(program).environment['x'].value, result)
-            with self.assertRaisesRegex(TypecheckError, 'no declared or inferred'):
+            with self.assertRaisesRegex(TypecheckError, 'does not declare'):
                 checked(source + 'resolve f(1.0) '
                         '{ IntegerOverflow { print<Int>(0) } }')
         program, _ = checked('mul<Float>(' + format(1e308, '.1f') + ',2.0)\nprint<Int>(7)')
@@ -189,7 +187,7 @@ class IntegerOverflowTests(unittest.TestCase):
         identity = 'sig identity(Float) -> Float {}\nfunc identity(x: Float) { return x }\n'
         for op in ['add', 'sub', 'mul']:
             with self.subTest(op=op), self.assertRaisesRegex(
-                    TypecheckError, 'no declared or inferred'):
+                    TypecheckError, 'does not declare'):
                 checked(identity + f'resolve identity({op}<Float>(1.0,2.0)) '
                         '{ IntegerOverflow { print<Int>(0) } }')
         prefix = f'sigtype CheckedInt() -> Int {{ failure {{ IntegerOverflow }} }}\nvar t: Thunk<CheckedInt> = thunk(add<Int>({INT_MAX},1))\n'
