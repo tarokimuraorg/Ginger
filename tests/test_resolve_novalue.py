@@ -45,11 +45,11 @@ class ResolveNoValueTests(unittest.TestCase):
     def test_independent_handler_failures_survive_successful_replacement(self):
         source = self.function(f"{self.overflow} {self.overflow} return 0")
         result = run(source + "var y: Int = f(9007199254740991)")
-        self.assertEqual(result.environment["y"].value, 0)
-        original, first, second = result.failure_history
-        self.assertEqual(original.status, FailureStatus.RESOLVED)
-        self.assertEqual(result.unresolved_events, (first, second))
-        self.assertEqual([first.caused_by, second.caused_by], [original.event_id] * 2)
+        self.assertNotIn("y", result.environment)
+        original, child = result.unresolved_events
+        self.assertEqual(original.status, FailureStatus.UNRESOLVED)
+        self.assertEqual(child.caused_by, original.event_id)
+        self.assertEqual(result.missing_value_error.cause_event_id, child.event_id)
 
     def test_undefined_replacement_checked_even_when_target_succeeds(self):
         with self.assertRaisesRegex(TypecheckError, "unknown identifier 'missing'"):

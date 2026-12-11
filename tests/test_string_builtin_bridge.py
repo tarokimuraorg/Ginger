@@ -68,10 +68,8 @@ class StringBuiltinBridgeTests(unittest.TestCase):
         source = ('sig raw(String,String) -> String { builtin core.string.add }\n'
                   f'var x: String = raw("{"A" * 65535}", "B")\nvar after: Int = 1')
         result = eval_program(checked(source)[0])
-        violation = result.contract_violation
-        self.assertEqual((violation.failure_id, violation.origin, violation.boundary_kind,
-                          violation.declared_contract, violation.event_id),
-                         (FailureId.StringOverflow, 'core.string.add', 'builtin', EMPTY_FAILURES, None))
+        event, = result.failure_history
+        self.assertEqual((event.failure_id, event.origin), (FailureId.StringOverflow, 'core.string.add'))
+        self.assertEqual(result.missing_value_error.cause_event_id, event.event_id)
         self.assertNotIn('after', result.environment)
         self.assertIsNone(result.value_contract_violation)
-        self.assertEqual(result.failure_history, ())

@@ -8,7 +8,7 @@ import ginger.eval as evaluator
 from ginger.core.failure_spec import FailureId
 from ginger.errors import TypecheckError
 from ginger.runtime.context import RuntimeContext
-from ginger.runtime.failures import FailureStatus, FailureContractViolation
+from ginger.runtime.failures import FailureStatus
 from ginger.runtime.results import EvalResult, NoValue, Value
 from test_failure_contract import checked, recorded
 
@@ -82,9 +82,10 @@ class FailedArgumentRecoveryTests(unittest.TestCase):
                     result = evaluator.eval_program(checked(
                         f"sig choose(Float,Float) -> Float {{ failure {{ DivideByZero }} }} func choose(a: Float,b: Float) {{ return {returned} }} "
                         + target)[0])
-                    self.assertEqual(len(result.unresolved_events), 1)
-                    self.assertEqual(result.missing_value_error.cause_event_id, 1)
-                    self.assertEqual(result.value_recoveries, ())
+                    self.assertEqual(len(result.unresolved_events), 0)
+                    self.assertEqual(len(result.failure_history), 1)
+                    if target.startswith("var"):
+                        self.assertEqual(result.environment["x"].value, 7.0)
                     self.assertEqual(len(result.call_frames), 1)
 
     def test_successful_argument_pending_is_not_direct_cause(self):
@@ -93,8 +94,8 @@ class FailedArgumentRecoveryTests(unittest.TestCase):
                   "var x: Float = resolve div(pending(),0.0) { DivideByZero { return 7.0 } }")
         env, context, _ = self.run_source(source)
         self.assertEqual(env["x"].value, 7.0)
-        self.assert_events(context, (2,), 2)
-        self.assertEqual([e.call_id for e in context.failure_history], [2, 1])
+        self.assert_events(context, (1,))
+        self.assertEqual([e.call_id for e in context.failure_history], [2])
 
     def test_multilevel_identity_retains_origin_and_frame_ownership(self):
         source = (IDENTITY + "sig outer(Float) -> Float {} func outer(x: Float) { return identity(x) } "
@@ -130,10 +131,10 @@ class FailedArgumentRecoveryTests(unittest.TestCase):
             return frozenset() if name == 'caller' else original(syms, name, bindings)
         context = RuntimeContext()
         with patch.object(evaluator, 'instantiated_signature_failures', side_effect=wrong_contract):
-            with self.assertRaises(FailureContractViolation) as caught:
+            with self.assertRaises(evaluator.MissingValueError) as caught:
                 evaluator._eval_program_with_context(program, context)
-        self.assertEqual(caught.exception.violating_function_or_builtin, 'caller')
-        self.assertEqual(caught.exception.event_id, 1)
+        self.assertEqual(context.unresolved_pending(1), (1,))
+        self.assertEqual(caught.exception.cause_event_id, 1)
         self.assert_events(context)
 
     def test_handler_without_return_is_rejected_before_recovery(self):

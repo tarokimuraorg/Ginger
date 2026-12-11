@@ -98,10 +98,12 @@ class RuntimeFoundationTests(unittest.TestCase):
         for value in (Value(None), Value(3), NoValue()):
             with self.subTest(value=value):
                 ids = [event.event_id]
-                result = EvalResult(value, ids)
+                result = EvalResult(value, ids, event.event_id if isinstance(value, NoValue) else None)
                 ids.clear()
                 self.assertEqual(result.value_result, value)
                 self.assertEqual(result.related_event_ids, (event.event_id,))
+        with self.assertRaisesRegex(ValueError, "requires a cause event"):
+            EvalResult(NoValue())
         with self.assertRaises(TypeError):
             EvalResult(None)
 

@@ -122,7 +122,7 @@ class UnaryMinusTests(unittest.TestCase):
                     expected = ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow']
                     self.assertEqual([d.message for d in diags], expected)
                     result = eval_program(program)
-                    self.assertEqual(result.missing_value_error.cause_event_id, 1)
+                    self.assertEqual(result.incomplete_statements[-1].cause_event_id, 1)
                     recovered = negate.format('resolve ' + division + ' { DivideByZero { return 7.0 } }')
                     program, diags = checked(FLOAT_IDENTITY + f'print<Float>(identity({recovered}))')
                     self.assertEqual([d.message for d in diags], expected)

@@ -8,7 +8,7 @@ import ginger.eval as evaluator
 from ginger.builtin import BUILTINS
 from ginger.core.failure_spec import FailureId
 from ginger.errors import EvalError
-from ginger.runtime.failures import FailureContractViolation, FailureStatus, RaisedFailure
+from ginger.runtime.failures import FailureStatus, RaisedFailure
 from test_failure_contract import checked, recorded
 
 
@@ -37,9 +37,9 @@ class StatementContinuationTests(unittest.TestCase):
     def test_nested_builtin_not_called(self):
         outer = Mock(return_value=42.0)
         with patch.dict(BUILTINS, {'core.float.neg': outer}):
-            _, context, stdout = self.stopped('print<Float>(neg<Float>(div(1.0,0.0)))\nprint<Int>(3)')
+            _, context, stdout = self.run_source('print<Float>(neg<Float>(div(1.0,0.0)))\nprint<Int>(3)')
         outer.assert_not_called()
-        self.assertEqual(stdout, '')
+        self.assertEqual(stdout, '3\n')
         self.assertEqual([e.origin for e in context.failure_history], ['core.float.div'])
 
     def test_arguments_left_to_right_stop_before_third_and_callee(self):
@@ -51,11 +51,11 @@ class StatementContinuationTests(unittest.TestCase):
         prefix = ('sig mark(Int) -> Float { builtin core.int.toFloat }\n'
                   'sig combine(Float,Float,Float) -> Float { builtin core.float.add }\n')
         with patch.dict(BUILTINS, {'core.int.toFloat': mark, 'core.float.add': callee}):
-            _, context, stdout = self.stopped(prefix +
+            _, context, stdout = self.run_source(prefix +
                 'print<Float>(combine(mark(1),div(1.0,0.0),mark(3)))\nprint<Int>(4)')
         self.assertEqual(calls, [1])
         callee.assert_not_called()
-        self.assertEqual(stdout, '')
+        self.assertEqual(stdout, '4\n')
         self.assertEqual(len(context.failure_history), 1)
 
     def test_thunk_capture_of_uninitialized_binding_does_not_read_value(self):
@@ -92,28 +92,29 @@ class StatementContinuationTests(unittest.TestCase):
         self.assertEqual([r.related_event_ids for r in context.incomplete_statements], [(1,), (2,)])
 
     def test_fatal_errors_do_not_continue_or_enter_resolve(self):
-        for failure in (RaisedFailure(FailureId.IOErr), TypeError('bug'),
+        for failure in (TypeError('bug'),
                         KeyError('bug'), AssertionError('bug'), EvalError('bug')):
             with self.subTest(failure=failure):
                 printer = Mock(side_effect=failure)
-                with patch.dict(BUILTINS, {'core.int.print': printer}), self.assertRaises(FailureContractViolation if isinstance(failure, RaisedFailure) else type(failure)):
+                with patch.dict(BUILTINS, {'core.int.print': printer}), self.assertRaises(type(failure)):
                     self.run_source('print<Int>(1)\nprint<Int>(3)')
                 printer.assert_called_once_with(1)
-        # Caller declaration must not legitimize an undeclared builtin failure.
+        # The caller permits recovery of the event emitted by the builtin.
         source = ('sig f() -> Unit { failure { IOErr } }\nfunc f() { print<Int>(1) }\n'
                   'resolve f() { IOErr { print<Int>(2) } }\nprint<Int>(3)')
-        printer = Mock(side_effect=RaisedFailure(FailureId.IOErr))
-        with patch.dict(BUILTINS, {'core.int.print': printer}), self.assertRaises(FailureContractViolation):
-            self.run_source(source)
-        printer.assert_called_once_with(1)
+        printer = Mock(side_effect=[RaisedFailure(FailureId.IOErr), None, None])
+        with patch.dict(BUILTINS, {'core.int.print': printer}):
+            _, context, _ = self.run_source(source)
+        self.assertEqual([args.args for args in printer.call_args_list], [(1,), (2,), (3,)])
+        self.assertEqual(context.get_event(1).status, FailureStatus.RESOLVED)
 
     def test_user_function_body_continues_with_child_frame(self):
         _, context, stdout = self.run_source(
             'sig f() -> Unit { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
             'func f() { div(1.0,0.0)\nprint<Int>(2) }\nf()\nprint<Int>(3)')
-        self.assertEqual(stdout, '2\n3\n')
+        self.assertEqual(stdout, '3\n')
         self.assertEqual(len(context.call_frames), 2)
-        self.assertEqual([r.scope for r in context.incomplete_statements], ['f'])
+        self.assertEqual([r.scope for r in context.incomplete_statements], ['f', '<program>'])
 
     def test_failed_return_does_not_execute_unreachable_body(self):
         env, context, stdout = self.stopped(
@@ -125,11 +126,11 @@ class StatementContinuationTests(unittest.TestCase):
         self.assertEqual(context.incomplete_statements[0].statement_kind, 'ReturnStmt')
 
     def test_valid_return_after_incomplete_statement_keeps_root_history(self):
-        env, context, stdout = self.run_source(
+        env, context, stdout = self.stopped(
             'sig f() -> Int { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
             'func f() { div(1.0,0.0)\nreturn 4 }\nvar x: Int = f()\nprint<Int>(x)')
-        self.assertEqual(env['x'].value, 4)
-        self.assertEqual(stdout, '4\n')
+        self.assertNotIn('x', env)
+        self.assertEqual(stdout, '')
         self.assertEqual(len(context.failure_history), 1)
 
 

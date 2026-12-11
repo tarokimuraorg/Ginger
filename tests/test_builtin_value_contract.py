@@ -193,7 +193,7 @@ class BuiltinValueContractTests(unittest.TestCase):
     def test_fatal_skips_pending_failure_propagation_and_restores_scope(self):
         source = ('sig bad() -> Int { builtin test.value }\n'
                   'sig f() -> Int { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
-                  'func f() { div(1.0,0.0)\nreturn bad() }\n'
+                  'func f() { resolve div(1.0,0.0) { DivideByZero {} }\nreturn bad() }\n'
                   'var x: Int = f()')
         context = RuntimeContext()
         with patch.dict(BUILTINS, {'test.value': lambda: True}):

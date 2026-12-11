@@ -370,7 +370,7 @@ class ConditionalFailureTests(unittest.TestCase):
         self.assertEqual(effect_expr(program.items[-1].expr, env, syms), EMPTY_FAILURES)
         self.assertEqual(syms.sig_conditional_failures['alias'], frozenset())
         self.assertEqual(diagnostics.items, [])
-        self.assertEqual(eval_program(program).contract_violation.failure_id, FailureId.IntegerOverflow)
+        self.assertEqual(eval_program(program).failure_history[0].failure_id, FailureId.IntegerOverflow)
         program, _ = checked('sig alias(Int,Int) -> Int { failure { IntegerOverflow } builtin core.int.add }\n' +
                              f'var x: Int = alias({INT_MAX},1)')
         result = eval_program(program)

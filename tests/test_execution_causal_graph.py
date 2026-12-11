@@ -133,7 +133,7 @@ var result: Float = f()
         result = run(source)
         self.assertIsNone(result.contract_violation)
         self.assertEqual(len(result.failure_history), 1)
-        self.assertEqual(len(result.incomplete_statements), 1)
+        self.assertEqual(len(result.incomplete_statements), 2)
         self.assertEqual(result.failed_value_uses, ())
         trace = result.explain_incomplete(1)
         self.assertIn("Failure #1: DivideByZero", trace)
@@ -153,7 +153,9 @@ var result: Float = f()
         context.register_failure(
             FailureId.IntegerOverflow, origin="core.int.add", call_id=frame.call_id)
         with self.assertRaises(FailureContractViolation):
-            context.validate_function_exit(frame.call_id)
+            context.fail_contract(failure_id=FailureId.IntegerOverflow, origin="core.int.add",
+                                  violating_call_id=frame.call_id, violating_function_or_builtin="unsafe",
+                                  declared_contract=frozenset(), boundary_kind="function", event_id=1)
         result = ExecutionResult.from_context({}, context)
         stream = io.StringIO()
         with redirect_stderr(stream):
@@ -229,8 +231,8 @@ class SourceAwareCausalTraceTests(unittest.TestCase):
         source = """
 sig risky() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }
 func risky() { div(1.0,0.0) return 1.0 }
-var a: Float = risky()
-var b: Float = risky()
+risky()
+risky()
 """
         result = run(source)
         self.assertEqual(len(result.failure_history), 2)
@@ -246,7 +248,7 @@ var b: Float = risky()
         self.assertIn("Origin source: line 3, column 16:", result.explain_failure(1))
         self.assertIn("Origin source: line 3, column 16:", result.explain_failure(2))
         self.assertIn("Value source: line 3, column 16:", result.explain_incomplete(1))
-        self.assertIn("Value source: line 3, column 16:", result.explain_incomplete(2))
+        self.assertIn("Value source: line 3, column 16:", result.explain_incomplete(3))
 
     def test_source_locations_do_not_change_failure_event_semantic_equality(self):
         left = run("var x: Float = div(1.0,0.0)")
@@ -370,7 +372,7 @@ var x: Float = relay(div(1.0, 0.0))
         kinds = [step.kind for step in result.value_flow_steps]
         self.assertEqual(
             kinds,
-            ["builtin_result", "argument"])
+            ["builtin_result", "argument", "binding_write"])
         graph = result.causal_graph
         self.assertEqual(
             [node.label for node in graph.flow_path(len(kinds))],
@@ -383,8 +385,8 @@ var x: Float = relay(div(1.0, 0.0))
         self.assertEqual(len(result.failure_history), 1)
         self.assertEqual(
             [step.kind for step in result.value_flow_steps],
-            ["builtin_result", "argument"])
-        self.assertEqual(result.value_flow_steps[-1].label, "add")
+            ["builtin_result", "argument", "binding_write"])
+        self.assertEqual(result.value_flow_steps[-2].label, "add")
         self.assertEqual(result.missing_value_error.cause_event_id, 1)
 
     def test_missing_read_trace_includes_missing_value_route(self):
@@ -433,11 +435,11 @@ var x: Float = relay(div(1.0, 0.0))
 } }""")
         self.assertEqual(
             [event.status for event in result.failure_history],
-            [FailureStatus.RESOLVED, FailureStatus.UNRESOLVED])
-        self.assertEqual(len(result.value_recoveries), 1)
-        self.assertEqual(result.value_recoveries[0].failure_event_id, 1)
+            [FailureStatus.UNRESOLVED, FailureStatus.UNRESOLVED])
+        self.assertEqual(len(result.value_recoveries), 0)
+        self.assertEqual(result.missing_value_error.cause_event_id, 2)
         graph = result.causal_graph
-        self.assertIn(
+        self.assertNotIn(
             CausalEdge("failure:1", "recovery:1", "recovered_value"),
             graph.edges)
         self.assertNotIn(
@@ -507,10 +509,10 @@ var x: Float = ignore(div(1.0, 0.0))
         self.assertEqual(result.failure_history[0].status, FailureStatus.UNRESOLVED)
         self.assertEqual(
             [step.kind for step in result.value_flow_steps],
-            ["builtin_result", "argument"])
-        self.assertEqual(result.incomplete_statements, ())
+            ["builtin_result", "argument", "binding_write"])
+        self.assertEqual(len(result.incomplete_statements), 1)
         self.assertEqual(result.value_recoveries, ())
-        self.assertFalse(any(
+        self.assertTrue(any(
             edge.kind == "prevents_value" and edge.target.startswith("incomplete:")
             for edge in result.causal_graph.edges))
 
@@ -558,8 +560,8 @@ var b: Float = div(a,0.0)"""
 }
 func risky(p: Float) { div(p, 0.0) return p }
 var a: Float = 1.0
-var b: Float = risky(a)
-var c: Float = risky(a)"""
+risky(a)
+risky(a)"""
         result = run(source)
         self.assertEqual(len(result.failure_history), 2)
         self.assertEqual(len(result.failure_inputs), 4)

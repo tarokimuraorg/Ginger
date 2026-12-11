@@ -303,7 +303,7 @@ func recovered(a: U,b: U) {
         ''' + f'var x: Int = alias({INT_MAX},1)'
         program, _ = checked(source)
         result = eval_program(program)
-        self.assertEqual(result.contract_violation.failure_id, F.IntegerOverflow)
+        self.assertEqual(result.failure_history[0].failure_id, F.IntegerOverflow)
 
 
 if __name__ == '__main__':

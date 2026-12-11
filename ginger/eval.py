@@ -177,9 +177,14 @@ def _eval_program(prog, env) -> Dict[str, Binding]:
 
     for index, item in enumerate(prog.items):
         if isinstance(item, ResolveStmt):
-            eval_resolve_statement(item, env, syms)
+            record_incomplete(item, index, eval_resolve_statement(item, env, syms))
         elif isinstance(item, (VarDecl, AssignStmt)):
-            eval_binding_statement(item, env, syms, index=index)
+            result = eval_binding_statement(item, env, syms)
+            if isinstance(result.value_result, NoValue):
+                record_incomplete(item, index, result)
+                # An unhandled failed write is a terminal diagnostic at the program boundary.
+                event = _active_runtime.get().get_event(result.cause_event_id)
+                raise MissingValueError(event, item.source_pos)
         elif isinstance(item, ExprStmt):
             record_incomplete(item, index, eval_expr(item.expr, env=env, syms=syms))
 
@@ -189,24 +194,18 @@ def _eval_program(prog, env) -> Dict[str, Binding]:
 def eval_resolve_statement(stmt: ResolveStmt, env, syms, outer=None):
     result = eval_expr(stmt.expr, env, syms, outer)
     if isinstance(result.value_result, ProducedValue):
-        return
+        return EvalResult(ProducedValue(None), result.related_event_ids)
     context = _active_runtime.get()
     event = context.get_event(result.cause_event_id)
     for handler in stmt.handlers:
         if handler.failure_name == event.failure_id.value and event.status is FailureStatus.UNRESOLVED:
             with context.handler_binding_scope():
-                context.run_handler(event.event_id, lambda: eval_block(handler.body, env.copy(), syms, outer))
-            context.resolve(event.event_id)
-            break
-
-
-def require_value(result, kind, label, source_pos, *, statement=None, index=None):
-    if isinstance(result.value_result, NoValue):
-        result = trace_missing(result, kind, label, source_pos=source_pos)
-        if statement is not None:
-            record_incomplete(statement, index, result)
-        event = _active_runtime.get().get_event(result.cause_event_id)
-        raise MissingValueError(event, source_pos)
+                handled = context.run_handler(event.event_id, lambda: eval_block(handler.body, env.copy(), syms, outer))
+            if isinstance(handled.value_result, ProducedValue):
+                context.resolve(event.event_id)
+            return replace(handled, related_event_ids=tuple(dict.fromkeys(
+                (*result.related_event_ids, *handled.related_event_ids))))
+    return result
 
 
 def record_incomplete(stmt, index, result):
@@ -222,8 +221,8 @@ def record_incomplete(stmt, index, result):
                                   source_pos=source_pos, flow_id=result.flow_id)
 
 
-def eval_binding_statement(stmt, env, syms, outer=None, *, index):
-    """Publish the RHS value or failure state, without reading the old value."""
+def eval_binding_statement(stmt, env, syms, outer=None):
+    """Commit a successful RHS or propagate its failure without writing."""
     if isinstance(stmt, VarDecl):
         typ, mutable = instantiated_type(stmt.typ, env, syms), stmt.mutable
     else:
@@ -235,7 +234,8 @@ def eval_binding_statement(stmt, env, syms, outer=None, *, index):
         typ = instantiated_type(syms.binding_types[id(stmt)], env, syms)
         mutable = cell.mutable
     result = eval_expr(stmt.expr, env, syms, outer)
-    require_value(result, "binding_write", stmt.name, stmt.source_pos, statement=stmt, index=index)
+    if isinstance(result.value_result, NoValue):
+        return trace_missing(result, "binding_write", stmt.name, source_pos=stmt.source_pos)
     value = prepare_typed_value(
         result.value_result.value, expression_type(stmt.expr, env, syms, outer), typ,
         boundary="binding_write", implementation=stmt.name)
@@ -265,23 +265,21 @@ def eval_expr(expr: Expr, env: Dict[str, Binding], syms, outer: Optional[Dict[st
         if handler is None or event.status is FailureStatus.RESOLVED:
             return trace_missing(original, "resolve_unhandled", "resolve",
                                  source_pos=expr.source_pos)
-        first_event = context.next_event_id
         with context.handler_binding_scope():
             try:
-                context.run_handler(event_id, lambda: eval_block(handler.body, env.copy(), syms, outer))
+                handler_result = context.run_handler(event_id, lambda: eval_block(handler.body, env.copy(), syms, outer))
             except HandlerReturnSignal as signal:
-                replacement = signal
+                handler_result, handler_type = signal.result, signal.typ
             else:
-                raise EvalError("resolve expression handler completed without return")
-        ids = tuple(dict.fromkeys((*original.related_event_ids,
-            *(e.event_id for e in context.failure_history if e.event_id >= first_event),
-            *replacement.result.related_event_ids)))
-        if isinstance(replacement.result.value_result, NoValue):
+                if isinstance(handler_result.value_result, ProducedValue):
+                    raise EvalError("resolve expression handler completed without return")
+        ids = tuple(dict.fromkeys((*original.related_event_ids, *handler_result.related_event_ids)))
+        if isinstance(handler_result.value_result, NoValue):
             return trace_missing(
-                EvalResult(NoValue(), ids, replacement.result.cause_event_id,
-                           replacement.result.flow_id),
+                EvalResult(NoValue(), ids, handler_result.cause_event_id,
+                           handler_result.flow_id),
                 "resolve_failed", "resolve", source_pos=expr.source_pos)
-        value = prepare_typed_value(replacement.result.value_result.value, replacement.typ,
+        value = prepare_typed_value(handler_result.value_result.value, handler_type,
                                     expression_type(expr, env, syms),
                                     boundary="resolve_return", implementation="resolve")
         context.resolve(event_id)
@@ -292,7 +290,7 @@ def eval_expr(expr: Expr, env: Dict[str, Binding], syms, outer: Optional[Dict[st
             ProducedValue(value), ids, value_origin=make_origin(
                 "resolve_value", "resolve", call_id=context.current_call_id,
                 source_pos=expr.source_pos,
-                parents=(replacement.result.value_origin,)))
+                parents=(handler_result.value_origin,)))
 
     if isinstance(expr, (IntLit, Int64Lit)):
         return EvalResult(
@@ -342,7 +340,7 @@ def eval_user_func(fname: str, args: list[Value], syms, caller_env: Dict[str, Bi
                    resolved: ResolvedCall) -> EvalResult:
     """
     Run a user-defined func body.
-    - Parameters are bound positionally, preserving failed argument bindings.
+    - Callers evaluate all arguments successfully before entering this frame.
     - Parameters are immutable; local declarations retain their let/var mutability.
     - Runtime lookup checks locals, then caller_env via outer; checked function
       bodies can reference only parameters and local declarations.
@@ -404,30 +402,12 @@ def eval_user_func(fname: str, args: list[Value], syms, caller_env: Dict[str, Bi
                         parents=(result.value_origin,)))
             ids = tuple(dict.fromkeys((*result.related_event_ids,
                                        *context.unresolved_pending(frame.call_id))))
-            context.validate_function_exit(frame.call_id)
             return trace_missing(
                 EvalResult(result.value_result, ids, result.cause_event_id,
                            result.flow_id, value_origin=result.value_origin),
                 "function_result", fname, source_pos=frame.source_pos)
-        except MissingValueError:
-            context.validate_function_exit(frame.call_id)
-            raise
         finally:
             _statement_scope.reset(token)
-
-
-def validate_force_failures(context, first_event_id, contracts):
-    for contract in contracts:
-        for event in context.failure_history:
-            if event.event_id < first_event_id:
-                continue
-            if event.status is FailureStatus.UNRESOLVED and event.failure_id not in contract:
-                context.fail_contract(
-                    failure_id=event.failure_id, origin=event.origin,
-                    violating_call_id=context.current_call_id,
-                    violating_function_or_builtin="force",
-                    declared_contract=contract, boundary_kind="thunk",
-                    event_id=event.event_id)
 
 
 def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dict[str, Binding]] = None):
@@ -446,20 +426,14 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
         if len(expr.args) != 1:
             raise EvalError("force expects exactly 1 argument")
         result = eval_expr(expr.args[0].expr, env, syms, outer)
-        require_value(result, "force_argument", "force", expr.source_pos)
+        if isinstance(result.value_result, NoValue):
+            return trace_missing(result, "force_argument", "force", source_pos=expr.source_pos)
         v = result.value_result.value
         thunk_type = expression_type(expr.args[0].expr, env, syms, outer)
         v = prepare_typed_value(v, thunk_type, thunk_type,
                                 boundary="force_argument", implementation="force")
         context = _active_runtime.get()
-        first_event_id = context.next_event_id
-        contracts = (v.potential_failure_contract, thunk_type.latent_failures)
-        try:
-            forced = eval_expr(v.expr, v.env, syms, v.outer)
-        except MissingValueError:
-            validate_force_failures(context, first_event_id, contracts)
-            raise
-        validate_force_failures(context, first_event_id, contracts)
+        forced = eval_expr(v.expr, v.env, syms, v.outer)
         if isinstance(forced.value_result, ProducedValue):
             try:
                 validate_runtime_value(
@@ -497,7 +471,9 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
             argument_sources.append((
                 "expression", type(arg_expr).__name__,
                 getattr(arg_expr, "source_pos", None), None))
-        require_value(result, "argument", expr.callee, getattr(arg_expr, "source_pos", expr.source_pos))
+        if isinstance(result.value_result, NoValue):
+            return trace_missing(replace(result, related_event_ids=tuple(dict.fromkeys(related_ids))),
+                                 "argument", expr.callee, source_pos=getattr(arg_expr, "source_pos", expr.source_pos))
         argument_results.append(result)
 
     actual_types = [expression_type(a.expr, env, syms, outer) for a in expr.args]
@@ -591,20 +567,20 @@ def eval_call(expr: CallExpr, env: Dict[str, Binding], syms, outer: Optional[Dic
 
 
 def eval_block(block: BlockStmt, env: Dict[str, Binding], syms, outer: Optional[Dict[str, Binding]] = None) -> EvalResult:
+    related_ids = []
     for index, st in enumerate(block.stmts):
         if isinstance(st, (VarDecl, AssignStmt)):
-            result = eval_binding_statement(st, env, syms, outer, index=index)
+            result = eval_binding_statement(st, env, syms, outer)
         elif isinstance(st, ResolveStmt):
-            eval_resolve_statement(st, env, syms, outer)
-            continue
+            result = eval_resolve_statement(st, env, syms, outer)
         elif isinstance(st, (ReturnStmt, HandlerReturnStmt)):
             result = eval_expr(st.expr, env=env, syms=syms, outer=outer)
-            if isinstance(st, ReturnStmt):
-                require_value(result, "return", "return", st.source_pos, statement=st, index=index)
             result = trace_missing(
                 result, "handler_return" if isinstance(st, HandlerReturnStmt)
                 else "return", "return", source_pos=st.source_pos)
             record_incomplete(st, index, result)
+            related_ids.extend(result.related_event_ids)
+            result = replace(result, related_event_ids=tuple(dict.fromkeys(related_ids)))
             # Value and NoValue both end the owning function or expression
             # handler; distinct signals keep nested return boundaries separate.
             signal = HandlerReturnSignal if isinstance(st, HandlerReturnStmt) else ReturnSignal
@@ -613,6 +589,8 @@ def eval_block(block: BlockStmt, env: Dict[str, Binding], syms, outer: Optional[
             result = eval_expr(st.expr, env=env, syms=syms, outer=outer)
         else:
             raise EvalError(f"unsupported statement in func body: {st!r}")
-        record_incomplete(st, index, result)
-    # Reaching the end is normal Unit completion, independent of pending failures.
-    return EvalResult(ProducedValue(None))
+        related_ids.extend(result.related_event_ids)
+        if isinstance(result.value_result, NoValue):
+            record_incomplete(st, index, result)
+            return replace(result, related_event_ids=tuple(dict.fromkeys(related_ids)))
+    return EvalResult(ProducedValue(None), tuple(dict.fromkeys(related_ids)))

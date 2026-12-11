@@ -159,9 +159,9 @@ class ComparisonApiTests(unittest.TestCase):
             projection.assert_not_called()
             self.assertEqual(len(result.failure_history), 1)
             self.assertEqual(result.failure_history[0].failure_id, FailureId.DivideByZero)
-            self.assertEqual(result.unresolved_events, result.failure_history)
-            self.assertEqual(result.missing_value_error.cause_event_id, 1)
-            self.assertNotIn('x', result.environment)
+            self.assertEqual(result.unresolved_events, ())
+            self.assertIsNone(result.missing_value_error)
+            self.assertIs(result.environment['x'].value, True)
             self.assertIsNone(result.contract_violation)
 
     def test_cmp_failure_never_projects_or_creates_bool(self):
@@ -175,9 +175,9 @@ class ComparisonApiTests(unittest.TestCase):
                     result = self.evaluate(f'var x: Bool = {name}<{typ}>({literal},{literal})')
                 cmp.assert_called_once()
                 projection.assert_not_called()
-                self.assertIsNotNone(result.contract_violation)
-                self.assertEqual(result.contract_violation.origin, builtin)
-                self.assertEqual(result.failure_history, ())
+                self.assertIsNone(result.contract_violation)
+                self.assertEqual(result.failure_history[0].origin, builtin)
+                self.assertEqual(len(result.unresolved_events), 1)
                 self.assertNotIn('x', result.environment)
 
     def test_projected_bool_return_is_validated(self):
@@ -692,8 +692,8 @@ class ComparisonApiTests(unittest.TestCase):
                 compare.reset_mock()
             with patch.dict(BUILTINS, {'core.float.cmp': compare}):
                 result = self.evaluate('var x: Bool = eq<Float>(1.0,2.0)')
-                self.assertIsNotNone(result.contract_violation)
-                self.assertEqual(result.failure_history, ())
+                self.assertIsNone(result.contract_violation)
+                self.assertEqual(result.failure_history[0].failure_id, FailureId.IOErr)
 
     def test_derived_conditional_contract_through_generic_thunk(self):
         condition = {'failure': 'IOErr', 'when': {'typevar': 'T', 'in': 'BoundedArithmetic'}}
