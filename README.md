@@ -87,11 +87,7 @@ python3 -B -m ginger.main
 0.0
 ```
 
-標準エラーには、`FloatOverflow` と `FloatUnderflow` の可能性を示す静的警告が1件表示されます。
-
-```text
-warning[UNHANDLED_FAILURES]: unhandled failures: FloatOverflow, FloatUnderflow
-```
+この例の標準エラー出力は空です。
 
 実行時には `div(1.0, 0.0)` で `DivideByZero` が1件発生し、`resolve` で回復されます。履歴には回復済みのイベントが残り、終了時の未解決イベントは0件、終了コードは `0` です。
 
@@ -106,7 +102,7 @@ run(Path("ginger/scripts/Scene_7.ginger").read_text(encoding="utf-8"))
 PY
 ```
 
-Scene 1〜7 は実行可能です。Scene 1 は IntegerOverflow の未処理警告が2件と DivideByZero / FloatOverflow / FloatUnderflow の警告が1件、Scene 3 は FloatOverflow / FloatUnderflow が1件、Scene 7 は IntegerOverflow が1件出ます。Scene 2・5・6 には未処理警告はありません。Scene 4 は現在 `1`、`2`、`123` を出力し、IntegerOverflow の静的警告が2件、実行時の未解決イベントが1件あります。上の Scene 7 の例は、標準出力へ `-2`、`-2`、`3` の順に出力します。警告は標準エラー出力へ `warning[UNHANDLED_FAILURES]: unhandled failures: IntegerOverflow` と表示され、実際の failure は発生しません。
+Scene 1〜7 は実行可能です。Scene 4 は `1`、`2`、`123` を出力し、実行時の未解決イベントが1件あります。Scene 7 は `-2`、`-2`、`3`、`3` を順に出力します。
 
 ## 名前付き計算契約 `sigtype`
 
@@ -170,7 +166,7 @@ var b: Int = force(a)
 
 1. `parse`: 字句解析・構文解析を行い、AST（構文木）を生成します。
 2. `lower`: 中置演算子式を `add`・`sub`・`mul`・`div`、単項マイナスを `neg` の呼び出しへ変換します。
-3. `typecheck`: 標準 JSON catalog とソースの宣言を基に、型・宣言の対応・制約、対象関数の具体化済み failure 宣言に基づく resolve 資格を検査し、handler の効果を反映したトップレベルの未処理 failure を警告します。builtin の実装契約には後述の検証境界があります。
+3. `typecheck`: 標準 JSON catalog とソースの宣言を基に、型・宣言の対応・制約、対象関数の具体化済み failure 宣言に基づく resolve 資格を検査します。builtin の実装契約には後述の検証境界があります。
 4. `eval`: ユーザー定義関数や Python の builtin 実装で評価します。
 
 `compile(src)` は型検査済み AST を返し、`execute(prog)` が評価します。`run(src)` は両方を実行します。型検査の通過だけで、未完成部分を含むすべての実行時契約が保証されるわけではありません。
@@ -190,7 +186,7 @@ var b: Int = force(a)
 | `register` | TypeGroupへの所属型の追加（演算能力は追加しない） |
 | `typegroup` | concrete type identity の集合と `require T in Group` による所属検査 |
 | `failureset` | 発生可能なfailureの集合（型引数・条件付きfailureに対応） |
-| `failure` / `resolve` | 無条件・条件付きの failure 宣言、対象関数の宣言に基づく handler の資格検査、未処理警告 |
+| `failure` / `resolve` | 無条件・条件付きの failure 宣言、対象関数の宣言に基づく handler の資格検査 |
 | `Thunk` / `thunk` / `force` | 式の遅延評価と強制評価 |
 | 標準 JSON catalog | 数値演算・変換・比較・出力・遅延評価の宣言を自動注入 |
 
@@ -253,7 +249,7 @@ print<Float>(x)
 
 **generic 演算の failure 契約:** add / sub / mul は `failure { IntegerOverflow when T in BoundedArithmetic }` と `failure { FloatOverflow when T in FiniteArithmetic }` を公開し、mul だけが `failure { FloatUnderflow when T in FiniteArithmetic }` を追加します。T = Int なら `{IntegerOverflow}`、T = Float の add / sub は `{FloatOverflow}`、mul は `{FloatOverflow, FloatUnderflow}` です。add はさらに `StringOverflow when T in BoundedString` を宣言し、標準の BoundedString には String が所属します。div は `{DivideByZero, FloatOverflow, FloatUnderflow}` を公開します。引数式の failure は別途合算します。FiniteArithmetic / BoundedArithmetic は TypeGroup であり、演算能力とは独立し、標準登録は Float / Int のみです。Int64 算術は未対応です。
 
-`ginger/builtin.py` の `INT_ARITHMETIC_FAILURES`・`FLOAT_ARITHMETIC_FAILURES` と `builtin_failure_contract` は、`core.int.add/sub/mul` と `core.float.add/sub/mul/div` の実装に対応する静的 effect の計算に使用します。caller-visible な条件付き宣言と Python 実装の契約は別に保持します。条件付き宣言に表現されていない実装由来 failure は、選択された具体実装から静的 effect に合算し、generic 本体では同じ guarantee / method に登録された実装だけを保守的に合算します。式全体の effect は引数評価も含み、未処理警告や Thunk の潜在契約の検査に使います。
+builtin の実装契約は実行時に選択された具体実装に対応します。resolve の資格は対象の公開宣言から判定します。
 
 型に基づく契約なので `add<Int>(1,2)` も IntegerOverflow の可能性を持ちます。値に基づく除外はしません。resolve 資格検査、failureset、Thunk の latent failure に統合しています。余分な failure をユーザー関数が宣言する既存ルールは維持し、その宣言は呼び出し側でも有効です。
 
@@ -312,7 +308,7 @@ var negative: Int = neg<Int>(x)
 print<Int>(negative)
 ```
 
-この例の評価結果は `9`、`4.5`、`-9` です。実行前に、Int 算術の IntegerOverflow 警告が2件と、未処理の `div` 呼び出しに対する DivideByZero / FloatOverflow / FloatUnderflow 警告が1件表示されます。
+この例の評価結果は `9`、`4.5`、`-9` です。
 
 - 中置演算は `a + b` のように使用できます。`*`・`/` は `+`・`-` より優先され、同じ優先順位では左から結合します。括弧で評価順序を指定できます。
 - `(x)` や `(f())` は通常の括弧式として使用できます。
@@ -495,14 +491,14 @@ TypeRef の型引数は再帰的に照合します。Thunk の契約名は型変
 
 call expression 自体の型は置換済み return TypeRef です。外側の expected type はその後の compatibility 検査にのみ使います。
 
-| 呼び出しと格納先 | call の型・実装・effect |
+| 呼び出しと格納先 | call の型・実装・回復許可 |
 |---|---|
 | `var x: Float = add<Int>(1,2)` | call は Int / core.int.add / IntegerOverflow。格納境界で Float に変換 |
 | `var x: Float = add<Float>(1,2.0)` | call は Float / core.float.add / FloatOverflow。第一引数を Float に変換 |
 | `var x: Int = add<Float>(1,2.0)` | call は Float。Float → Int は拒否 |
 | `var x: Int64 = identity<Int>(1)` | identity call は Int。格納境界で Int64 に変換 |
 
-`print<Int>(add<Int>(1,2))` は `3`（未処理 IntegerOverflow 警告あり）、`print<Float>(add<Float>(1,2.0))` は `3.0`（未処理 FloatOverflow 警告あり）を出力します。Float 演算の引数式自体が failure を持つ場合は、その effect は従来どおり合算します。
+`print<Int>(add<Int>(1,2))` は `3`、`print<Float>(add<Float>(1,2.0))` は `3.0` を出力します。
 
 generic 関数フレームは call site で解決した binding を保持し、本体の symbolic TypeRef を置換します。本体内では sig に明示した guarantee を能力証明として使います。Thunk の環境スナップショットは作成元の retained frame ID を保持し、関数終了後の force でも元 frame の型 binding を参照できます。sig / func の厳密な構造照合、型変数名の一致条件は変更しません。
 
@@ -573,7 +569,7 @@ func Shared() {}
 Shared()
 ```
 
-三つの宣言は共存し、failure 宣言だけが `{IOErr}` に展開され、`Shared()` はユーザー関数を呼び出します。runtime の関数フレームも宣言契約 `{IOErr}` を保持します。空の本体から IOErr イベントが発生するわけではありません。一方、静的には宣言された failure に対する `UNHANDLED_FAILURES` 警告が出ます。契約と実際のイベントは別です。
+三つの宣言は共存し、failure 宣言だけが `{IOErr}` に展開され、`Shared()` はユーザー関数を呼び出します。runtime の関数フレームも宣言契約 `{IOErr}` を保持します。空の本体から IOErr イベントが発生するわけではありません。
 
 TypeGroup と FailureSet も同名で共存できます。例えば `typegroup Shared { Int }` と `failureset Shared { IOErr }` があるとき、`require T in Shared` は Int の所属を要求し、`failure { Shared }` は IOErr を宣言します。`failure { IOErr when T in Shared }` の条件も TypeGroup 所属で判定し、Int では IOErr、Float では空集合になります。
 
@@ -620,7 +616,7 @@ func example(force: Int) {
 print<Int>(example(8)) // 8
 ```
 
-intrinsic 呼び出しは従来どおり通常の関数 dispatch より先に特殊評価されます。標準 catalog の `thunk` / `force` の sig は専用の型・effect 推論に必要なプレースホルダーとして維持し、同名 sig のソースからの再宣言は既存の `duplicate sig` 検査で拒否します。Thunk の型と潜在 failure 契約は専用規則で計算します。`thunk` は式を実行せず作成時の環境とともに保持し、`force` は保存環境で毎回再評価します（非 memoized）。failure 契約の検証・伝播・直接原因の保持と `resolve` の挙動は変わりません。
+intrinsic 呼び出しは従来どおり通常の関数 dispatch より先に特殊評価されます。標準 catalog の `thunk` / `force` の sig は専用の型検査に必要なプレースホルダーとして維持し、同名 sig のソースからの再宣言は既存の `duplicate sig` 検査で拒否します。Thunk の型と潜在 failure 契約は専用規則で計算します。`thunk` は式を実行せず作成時の環境とともに保持し、`force` は保存環境で毎回再評価します（非 memoized）。failure 契約の検証・伝播・直接原因の保持と `resolve` の挙動は変わりません。
 
 ## 列挙ブロックの共通規則
 
@@ -712,7 +708,7 @@ print<Int>(addTwo<Int>(1, 2))
 print<Float>(addTwo<Float>(1.0, 2.0))
 ```
 
-この例は `3` と `3.0` を出力し、Int の call には IntegerOverflow、Float の call には FloatOverflow の未処理警告が出ます。`return add<T>(a,b)` に置き換えても同じです。`(a + b)` は lower で同じ `add` call に変換されるため、型推論・能力検査・symbolic effect・failure の具体化・runtime dispatch・resolve 資格が一致します。既存の `-` / `*` と sub / mul、`(-a)` と neg も同じ方針です。require を削除すると explicit / infix の両方を定義時に拒否し、`addTwo<Int64>(1i64,2i64)` は call-site で Addable 不足を拒否します。
+この例は `3` と `3.0` を出力します。`return add<T>(a,b)` に置き換えても同じです。`(a + b)` は lower で同じ `add` call に変換されるため、型推論・能力検査・failure の具体化・runtime dispatch・resolve 資格が一致します。既存の `-` / `*` と sub / mul、`(-a)` と neg も同じ方針です。require を削除すると explicit / infix の両方を定義時に拒否し、`addTwo<Int64>(1i64,2i64)` は call-site で Addable 不足を拒否します。
 
 能力証明は Addable 専用ではありません。例えば `sig negate<T>(T) -> T { require T guarantees Negatable }` と `func negate(x: T) { return (-x) }` も有効です。操作能力の実装には既存の `impl` を使用し、要求メソッドと型契約を検証します。内部implは従来どおり要求メソッドの充足を検証し、guaranteeへのregisterも引き続き禁止します。TypeGroup所属は能力証明になりません。
 
@@ -742,7 +738,7 @@ catalog の `failures` は従来の文字列と条件付き object を混在で�
 
 ## failure と resolve
 
-ユーザー関数の `sig.failure` は、その呼び出しを対象とする `resolve` で指定できる handler の集合です。式形式・文形式とも、型引数と制約を適用した宣言を参照します。関数本体に failure の発生経路がなくても宣言した handler を使えます。引数や本体だけにある failure は handler の資格を与えません。`force(t)` では `t` の sigtype に宣言された潜在 failure を参照します。
+ユーザー関数の `sig.failure` は、その呼び出しを対象とする `resolve` で指定できる handler の集合です。式形式・文形式とも、型引数と制約を適用した宣言を参照します。関数本体に failure の発生経路がなくても宣言した handler を使えます。引数や本体だけにある failure は handler の資格を与えません。`force(t)` では `t` の sigtype に宣言された回復許可を参照します。生成時は式の成功値の型を検査します。宣言外の failure も force 時に通常の FailureEvent として伝播し、履歴と因果グラフに残ります。
 
 評価結果は正常値（Unit を含む）または原因イベントを持つ failure です。たとえば空の failure 宣言を持つ関数から `div(x, 0.0)` を返すと、ゼロ除算のイベントが同じ ID のまま呼び出し元に届きます。引数は左から右に評価し、最初の failure で以降の引数と呼び出し先を省略します。`resolve process(div(1.0, 0.0))` では、process の宣言が許可していれば、その引数を評価した際の DivideByZero を回復できます。
 
@@ -799,7 +795,7 @@ Phase 3 時点の未宣言 RaisedFailure の再送出は、Phase 7 で FailureCo
 
 ## Thunk と遅延評価
 
-型注釈は `Thunk<SigTypeName>`、型パラメータがある場合は `Thunk<Deferred<Int>>` のように書きます。指定する名前は引数が0個の登録済み sigtype です。宣言は使用箇所の後にも置けます。戻り値の型と潜在 failure の上限はこの宣言で決まります。
+型注釈は `Thunk<SigTypeName>`、型パラメータがある場合は `Thunk<Deferred<Int>>` のように書きます。指定する名前は引数が0個の登録済み sigtype です。宣言は使用箇所の後にも置けます。戻り値の型とforce に対する回復許可はこの宣言で決まります。
 
 ```ginger
 sigtype DeferredInt() -> Int {
@@ -812,7 +808,7 @@ var x: Int = resolve force(t) {
 print<Int>(x)
 ```
 
-この例は `0` を出力します。`thunk(expr)` は式と作成時の環境を保存し、`force(t)` のたびに式を評価します。作成だけでは内部式の failure は発生しません。同じ注釈で `thunk(1)` も保存できます。その場合も force の静的な上限には IntegerOverflow が含まれます。
+この例は `0` を出力します。`thunk(expr)` は式と作成時の環境を保存し、`force(t)` のたびに式を評価します。作成だけでは内部式の failure は発生しません。同じ注釈で `thunk(1)` も保存できます。どちらの式でも force に IntegerOverflow handler を指定できます。
 
 変数には型注釈が必要です。既存の Thunk 値の代入や引数渡しでは契約名と型引数が一致する必要があります。異なる sigtype 間の暗黙変換はありません。型変数や条件付き failure が未具体化の契約は Thunk に適用できません。旧形式 `Thunk<Int><IntegerOverflow>` は廃止しました。
 
@@ -824,10 +820,10 @@ print<Int>(x)
 | 型宣言・コンテナ | nominal type declarations、type aliases、Array は未実装 |
 | 型引数・ジェネリクス | TypeRef の再帰照合・置換に対応。一般的な variance、failure 型変数、overload、alpha-equivalence は未対応 |
 | guarantee の契約 | 明示した require を generic 本体の能力証明に使用。型・guarantee・method による既存 impl dispatch を維持し、単一継承に対応。複数継承・associated types・overload は未対応 |
-| failure の契約 | 型変数のTypeGroup条件と、条件の一致による上限検証に対応。ジェネリックfailuresetに対応し、一般的な条件論理は未対応。builtin 実装の自動推論はなく、print / IO の契約は未確定。未処理は警告 |
+| failure の契約 | 型引数、TypeGroup 条件、ジェネリック failureset を具体化して resolve の資格を判定 |
 | resolve | 対象式の個別 FailureId を指定。式形式では代替値を返し、文形式では値を破棄する |
 | handled | 廃止済み。sig / func / builtin sig で指定するとエラー |
-| Thunk | 明示的な潜在failure上限契約を保持し、forceで復元する。本体上限契約を検証 |
+| Thunk | sigtype が成功値の型と force の回復許可を宣言。未宣言の failure も実行時に伝播 |
 | Catalog とソース | 役割の強制や複数ファイルの読み込みはない |
 | 名前付き引数 | genericなユーザー定義関数で対応。値は記述順に評価し、funcの仮引数名へ束縛 |
 | スコープ | 関数外変数への参照は通常の型検査で拒否。評価器には外側環境を参照する処理が残る |
@@ -845,7 +841,7 @@ print<Int>(x)
 
 `tests/test_empty_guarantees.py` は空・コメントのみの定義、require / implからの前方参照、複数宣言、内部ASTとcatalogの拒否、および標準能力・ジェネリックfailuresetとThunkの維持を確認します。能力要件のみのguaranteeと、それに対する正当な空implは現行仕様に存在しないため、正常系を追加していません。
 
-failure 契約の自動回帰テストは `tests/test_failure_contract.py` にあります。上限契約、宣言正規化、handled の拒否・Thunk / builtin の契約と、既存の型検査・サンプルの回帰確認を担います。`tests/test_generic_guarantees.py` は generic 本体の能力証明、explicit / lowered call の一致、deferred dispatch と frame binding を確認します。`tests/test_conditional_failures.py` は Int / Float の具体的 effect、nested substitution、resolve / Thunk、catalog と runtime 契約を確認します。`tests/test_float_underflow.py` は静的リテラル検証、正確なゼロ、正負の underflow、generic / Thunk / 関数内 resolve、外部 subnormal の受理とゼロ消失の検出を確認します。`tests/test_float_finite.py` は有限値と符号付きゼロの literal、正負の Float overflow、ゼロ除算優先順位、不正な外部入力、alias、resolve / Thunk を確認します。`tests/test_builtin_value_contract.py` は non-finite return の拒否と他型・opaque 型の回帰を確認します。`tests/test_resolve.py` は静的資格、no-op、原因 event の分離、回復条件、部分 resolve の警告、handler failure と caused_by、Thunk/force、旧構文拒否を確認します。履歴・契約違反・statement 継続の既存テストも resolve に移行しています。
+failure 契約の自動回帰テストは `tests/test_failure_contract.py` にあります。回復許可、宣言正規化、handled の拒否・Thunk / builtin の契約と、既存の型検査・サンプルの回帰確認を担います。`tests/test_generic_guarantees.py` は generic 本体の能力証明、explicit / lowered call の一致、deferred dispatch と frame binding を確認します。`tests/test_conditional_failures.py` は Int / Float の具体的 effect、nested substitution、resolve / Thunk、catalog と runtime 契約を確認します。`tests/test_float_underflow.py` は静的リテラル検証、正確なゼロ、正負の underflow、generic / Thunk / 関数内 resolve、外部 subnormal の受理とゼロ消失の検出を確認します。`tests/test_float_finite.py` は有限値と符号付きゼロの literal、正負の Float overflow、ゼロ除算優先順位、不正な外部入力、alias、resolve / Thunk を確認します。`tests/test_builtin_value_contract.py` は non-finite return の拒否と他型・opaque 型の回帰を確認します。`tests/test_resolve.py` は静的資格、no-op、原因 event の分離、回復条件、部分 resolve の未回復イベント、handler failure と caused_by、Thunk/force、旧構文拒否を確認します。履歴・契約違反・statement 継続の既存テストも resolve に移行しています。
 
 ```sh
 python3 -B -m unittest discover -s tests -v
@@ -866,7 +862,7 @@ python3 -B -m unittest discover -s tests -v
 | `ginger/catalog/` / `core/` | 標準 JSON 定義、読み込み、failure 定義 |
 | `ginger/scripts/` | 現行の動作例と過去の試行サンプル |
 | `tests/test_failure_contract.py` | failure 契約・検証境界・既存動作の自動回帰テスト |
-| `tests/test_resolve.py` | 対象式に基づく resolve の静的検査・runtime・警告の回帰テスト |
+| `tests/test_resolve.py` | 対象式に基づく resolve の静的検査・runtimeの回帰テスト |
 
 ## 開発上の注意
 
@@ -939,7 +935,7 @@ Addableの操作能力とTypeGroup所属は独立し、登録によってbuiltin
 
 `failure { DivideByZero, AddFailures(U), }` のような混在や、Thunkの潜在failureとして
 使用できます。`thunk()` の生成は遅延計算を実行せず、`force()` に潜在契約が適用されます。
-上の例ではFloatの公開上限に `FloatUnderflow` も含めていますが、加算自体の既存契約は変更しません。
+上の例ではFloatの回復許可に `FloatUnderflow` も含めていますが、加算自体の既存契約は変更しません。
 静的契約は発生可能性を記録し、resolveによる回復後も残ります。runtimeイベントの発生・解決状態とは
 別であり、正常な計算でfailureイベントを生成することはありません。
 
@@ -995,7 +991,7 @@ unresolvedだけなら正常に完走して結果を返します。契約違反�
 
 Python内部例外、parse/typecheckエラーは結果へ隠さず従来の例外として送出します。内部 `_eval_program_with_context` は評価・テスト用の例外経路を維持します。コンパイル診断はruntime結果へ統合しません。
 
-mainはunresolvedイベントを1件ずつstderrへ表示し、failure名・event ID・origin・call IDを含めます。resolved履歴は自動表示しません。契約違反もstderrへ専用診断を出し終了コード1、正常完走はunresolvedの有無によらず0です。既存の静的警告もstderrへ移しました。Python内部例外は隠しません。
+mainはunresolvedイベントを1件ずつstderrへ表示し、failure名・event ID・origin・call IDを含めます。resolved履歴は自動表示しません。契約違反もstderrへ専用診断を出し終了コード1、正常完走はunresolvedの有無によらず0です。Python内部例外は隠しません。
 
 Phase 9でreturnの既存終了規則を確定し、Thunk/forceの潜在契約・call帰属を統合しました。
 

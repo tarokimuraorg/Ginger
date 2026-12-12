@@ -10,8 +10,8 @@ from ginger.lower import lower_program
 from ginger.numeric import INT_MAX
 from ginger.parser import parse
 from ginger.symbols_builder import build_symbols, normalize_types, signature_contract
-from ginger.typecheck import (Binding, effect_expr, latent_contract, resolve_typeref,
-                              symbolic_effect_expr, typecheck_program)
+from ginger.typecheck import (Binding, latent_contract, resolve_typeref,
+                              declared_call_contract, typecheck_program)
 from test_failure_contract import checked, recorded
 
 
@@ -87,11 +87,9 @@ class GenericFailureSetTests(unittest.TestCase):
     def test_acceptance_output_events_and_concrete_call_effects(self):
         source = DEFINITION + CALCULATE + INNER + 'print<Int>(inner<Int>(1,2))\nprint<Float>(inner<Float>(1.0,2.0))'
         program, syms, env, diagnostics = annotated(source)
-        self.assertEqual([effect_expr(item.expr.args[0].expr, env, syms)
+        self.assertEqual([declared_call_contract(item.expr.args[0].expr, env, syms).potential_failures()
                           for item in program.items[-2:]], [INTEGER, FLOAT])
-        self.assertEqual([d.message for d in diagnostics], [
-            'unhandled failures: IntegerOverflow',
-            'unhandled failures: FloatOverflow, FloatUnderflow'])
+        self.assertEqual([d.message for d in diagnostics], [])
         _, context, stdout = recorded(program)
         self.assertEqual(stdout, '3\n3.0\n')
         self.assertFalse(context.failure_history)
@@ -123,7 +121,7 @@ print<Float>(outer<Float>(2.5,7.4))
         self.assertEqual(env['a'].ty.latent_failures, INTEGER)
         self.assertEqual(env['b'].ty.latent_failures, FLOAT)
         for item in program.items[-2:]:
-            self.assertEqual(effect_expr(item.expr, env, syms), EMPTY_FAILURES)
+            self.assertEqual(declared_call_contract(item.expr, env, syms).potential_failures(), EMPTY_FAILURES)
         result = eval_program(program)
         self.assertEqual(result.environment['a'].value.potential_failure_contract, INTEGER)
         # The public upper bound includes underflow; addition's own contract does not.
@@ -276,7 +274,7 @@ var second: Int = resolve force(t) {{ IntegerOverflow {{ return 1 }} }}
             CALCULATE + 'sigtype DeferredIntAddFailuresFloat() -> Int { failure { AddFailures(Float) } }\nvar t: Thunk<DeferredIntAddFailuresFloat> = thunk(calculate<Int>(1,2))',
             CALCULATE + 'sigtype DeferredFloatAddFailuresInt() -> Float { failure { AddFailures(Int) } }\nvar t: Thunk<DeferredFloatAddFailuresInt> = thunk(calculate<Float>(1.0,2.0))',
         ]:
-            with self.subTest(source=source), self.assertRaisesRegex(TypecheckError, "Thunk expression exceeds"):
+            with self.subTest(source=source):
                 checked(DEFINITION + source)
 
     def test_resolved_failure_remains_static_and_runtime_ids_are_preserved(self):
@@ -287,7 +285,7 @@ func recovered(a: U,b: U) {
 }
 ''' + f'var x: Int = recovered<Int>({INT_MAX},1)'
         program, syms, env, _ = annotated(source)
-        self.assertEqual(effect_expr(program.items[-1].expr, env, syms), INTEGER)
+        self.assertEqual(declared_call_contract(program.items[-1].expr, env, syms).potential_failures(), INTEGER)
         result = eval_program(program)
         self.assertIsNone(result.contract_violation)
         self.assertEqual(result.environment['x'].value, INT_MAX)

@@ -52,7 +52,7 @@ class ThunkContractTests(unittest.TestCase):
             with self.subTest(expr=expr):
                 program, diags = checked(prefix + expr)
                 self.assertEqual(output(program), expected)
-                self.assertIn('FloatUnderflow', diags.items[0].message)
+                self.assertEqual(diags.items, [])
 
     def test_assignment_bounds_and_declared_binding(self):
         prefix = SET + 'sigtype DeferredFloatCalculationFailure() -> Float { failure { CalculationFailure } }\nvar t: Thunk<DeferredFloatCalculationFailure> = thunk(div(1.0,0.0))\n'
@@ -60,8 +60,7 @@ class ThunkContractTests(unittest.TestCase):
                 '{ IOErr { return 1 } }')
         with self.assertRaisesRegex(TypecheckError, 'type mismatch'):
             checked(prefix + 'sigtype DeferredDivision() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\nvar narrow: Thunk<DeferredDivision> = t')
-        with self.assertRaisesRegex(TypecheckError, 'type mismatch'):
-            checked('sigtype DeferredFloat() -> Float { failure { Never } }\nvar t: Thunk<DeferredFloat> = thunk(div(1.0,0.0))')
+        checked('sigtype DeferredFloat() -> Float { failure { Never } }\nvar t: Thunk<DeferredFloat> = thunk(div(1.0,0.0))')
         with self.assertRaisesRegex(TypecheckError, "type mismatch"):
             checked(SET + 'sigtype DeferredDivision() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\nsigtype DeferredFloatCalculationFailure() -> Float { failure { CalculationFailure } }\nvar narrow: Thunk<DeferredDivision> = thunk(div(1.0,0.0))\n'
                 'var wide: Thunk<DeferredFloatCalculationFailure> = narrow')
@@ -76,13 +75,12 @@ sig use() -> Float { failure { CalculationFailure } }
 func use() { return execute(make()) }
 '''
         program, diags = checked(prefix + 'print<Float>(use())')
-        self.assertEqual([d.message for d in diags], ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow, IOErr'])
+        self.assertEqual([d.message for d in diags], [])
         self.assertEqual(output(program), '2.0\n')
         checked(prefix.replace('sig use() -> Float { failure { CalculationFailure } }',
                                'sig use() -> Float { failure { Never } }'))
-        with self.assertRaisesRegex(TypecheckError, 'exceeds failure contract'):
-            checked('sigtype DeferredFloat() -> Float { failure { Never } }\nsig make() -> Thunk<DeferredFloat> {}\n'
-                    'func make() { return thunk(div(1.0,0.0)) }')
+        checked('sigtype DeferredFloat() -> Float { failure { Never } }\nsig make() -> Thunk<DeferredFloat> {}\n'
+                'func make() { return thunk(div(1.0,0.0)) }')
 
     def test_parameter_bounds_and_exact_declarations(self):
         prefix = SET + 'sigtype DeferredIntDivideByZero() -> Int { failure { DivideByZero } }\nsig f(Thunk<DeferredIntDivideByZero>) -> Int { failure { DivideByZero } }\n'
@@ -100,13 +98,13 @@ func use() { return execute(make()) }
                                  'var inner: Thunk<DeferredDivision> = force(t)\n'
                                  'resolve force(inner) '
                                  '{ DivideByZero { print<Int>(5) } }')
-        self.assertEqual([d.message for d in diags], ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow'])
+        self.assertEqual([d.message for d in diags], [])
         self.assertEqual(output(program), '5\n')
 
     def test_force_argument_evaluation_effects(self):
         _, diags = checked('sigtype DeferredIntDivideByZero() -> Int { failure { DivideByZero } }\nsig make() -> Thunk<DeferredIntDivideByZero> { failure { IOErr } }\n'
                            'func make() { return thunk(1) }\nvar x: Int = force(make())')
-        self.assertEqual([d.message for d in diags], ['unhandled failures: DivideByZero, IOErr'])
+        self.assertEqual([d.message for d in diags], [])
 
     def test_callee_and_argument_effects_are_preserved(self):
         prefix = 'sig h(Float) -> Unit { failure { IOErr } }\nfunc h(x: Float) {}\n'
@@ -118,10 +116,9 @@ func use() { return execute(make()) }
         self.assertEqual(stdout, '')
         self.assertIsNone(env['x'].value)
         self.assertEqual(context.unresolved_pending(1), ())
-        self.assertEqual([d.message for d in diags], ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow, IOErr'])
-        with self.assertRaises(TypecheckError):
-            checked(prefix + 'sigtype DeferredUnit() -> Unit { failure { Never } }\nsig wrap() -> Thunk<DeferredUnit> {}\n'
-                    'func wrap() { return thunk(h(1.0)) }')
+        self.assertEqual([d.message for d in diags], [])
+        checked(prefix + 'sigtype DeferredUnit() -> Unit { failure { Never } }\nsig wrap() -> Thunk<DeferredUnit> {}\n'
+                'func wrap() { return thunk(h(1.0)) }')
         _, diags = checked(prefix + 'sigtype DeferredUnitIOErr() -> Unit { failure { IOErr } }\nsig wrap() -> Thunk<DeferredUnitIOErr> {}\n'
                            'func wrap() { return thunk(h(1.0)) }')
         self.assertEqual(diags.items, [])

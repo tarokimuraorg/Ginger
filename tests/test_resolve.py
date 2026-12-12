@@ -159,16 +159,13 @@ class ResolveTests(unittest.TestCase):
             with self.subTest(body=body), self.assertRaisesRegex(TypecheckError, error):
                 checked(f"resolve add<Int>(1,2) {{ IntegerOverflow {{ {body} }} }}")
 
-    def test_static_warnings_are_scoped_to_the_target_and_handler(self):
+    def test_targets_and_handlers_emit_no_unhandled_warnings(self):
         target = "resolve div(1.0,0.0) { DivideByZero {} }"
-        partial = "unhandled failures: FloatOverflow, FloatUnderflow"
-        full = "unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow"
-        for source, warnings in ((target, [partial]), ("div(2.0,0.0) " + target, [full, partial]),
-                                 (target + " div(2.0,0.0)", [partial, full]),
-                                 ("resolve add<Int>(1,2) {IntegerOverflow {}}", []),
-                                 ("resolve add<Int>(1,2) {IntegerOverflow {div(1.0,0.0)}}", [full])):
+        for source in (target, "div(2.0,0.0) " + target, target + " div(2.0,0.0)",
+                       "resolve add<Int>(1,2) {IntegerOverflow {}}",
+                       "resolve add<Int>(1,2) {IntegerOverflow {div(1.0,0.0)}}"):
             with self.subTest(source=source):
-                self.assertEqual(self.warning_messages(source), warnings)
+                self.assertEqual(self.warning_messages(source), [])
 
     def test_fatal_handler_initializer_retains_both_events(self):
         source = ("sig ioFail() -> Int { failure { IOErr } builtin test.ioFail } "
@@ -344,7 +341,7 @@ class AssignmentRecoveryTests(unittest.TestCase):
         older, later = result.failure_history
         self.assertNotEqual(older.event_id, later.event_id)
         self.assertEqual(result.unresolved_events, (older,))
-        self.assertEqual(self.warning_messages(source), ["unhandled failures: IntegerOverflow"])
+        self.assertEqual(self.warning_messages(source), [])
 
     def test_later_handler_cannot_recover_failed_write(self):
         result, out = self.public_result(

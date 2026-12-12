@@ -139,7 +139,7 @@ class FloatFiniteTests(unittest.TestCase):
             'var a: Float = 1e308\nvar x: Float = resolve mul<Float>(a,a) '
             '{ FloatOverflow { return 999.0 } }\nprint<Float>(x)')
         self.assertEqual(stdout, '999.0\n')
-        self.assertEqual([d.message for d in diagnostics], ['unhandled failures: FloatOverflow, FloatUnderflow'])
+        self.assertEqual([d.message for d in diagnostics], [])
         event, = result.failure_history
         self.assertEqual(event.failure_id, FailureId.FloatOverflow)
         self.assertEqual(event.status, FailureStatus.RESOLVED)
@@ -295,7 +295,7 @@ class FloatFiniteTests(unittest.TestCase):
             f'var x: Float = outer<Float>({literal(MAX)},{literal(MAX)})\n'
             'print<Float>(x)')
         result, diagnostics, stdout = self.execute(source)
-        self.assertEqual([d.message for d in diagnostics], ['unhandled failures: FloatOverflow, FloatUnderflow'])
+        self.assertEqual([d.message for d in diagnostics], [])
         self.assertEqual(stdout, f'{MAX}\n')
         self.assertIsNone(result.contract_violation)
         self.assertEqual(result.failure_history[0].status, FailureStatus.RESOLVED)

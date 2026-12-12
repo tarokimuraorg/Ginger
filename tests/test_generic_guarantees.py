@@ -12,7 +12,7 @@ from ginger.errors import TypecheckError
 from ginger.eval import eval_block, eval_program
 from internal_declarations import run
 from ginger.symbols_builder import build_symbols, normalize_types
-from ginger.typecheck import Binding, effect_expr, typecheck_program
+from ginger.typecheck import Binding, declared_call_contract, typecheck_program
 
 INT_OVERFLOW = failures(FailureId.IntegerOverflow)
 FLOAT_OVERFLOW = failures(FailureId.FloatOverflow)
@@ -61,8 +61,7 @@ class GenericGuaranteeTests(unittest.TestCase):
                             frame, = [f for f in result.call_frames.values()
                                       if f.function_name == 'addTwo']
                             self.assertEqual(frame.declared_failure_contract, effect)
-                            warning = 'warning[UNHANDLED_FAILURES]: unhandled failures: ' + ', '.join(sorted(f.value for f in effect)) + '\n'
-                            self.assertEqual(stderr.getvalue(), warning)
+                            self.assertEqual(stderr.getvalue(), '')
                     with self.subTest(body=body, conditional=conditional, requires=False):
                         with self.assertRaisesRegex(TypecheckError, 'does not guarantee Addable'):
                             run(addition(body, requires='', contract=contract) + 'print<Int>(addTwo<Int>(1,2))')
@@ -120,7 +119,7 @@ class GenericGuaranteeTests(unittest.TestCase):
             self.assertEqual(resolved.deferred_method, 'add')
             self.assertIsNone(resolved.implementation)
             env = {'a': Binding(TypeRef('T'), False), 'b': Binding(TypeRef('T'), False)}
-            self.assertEqual(effect_expr(call, env, syms), OVERFLOW)
+            self.assertEqual(declared_call_contract(call, env, syms).potential_failures(), OVERFLOW)
             resolutions.append(resolved)
         self.assertEqual(resolutions[0], resolutions[1])
 
@@ -131,15 +130,15 @@ class GenericGuaranteeTests(unittest.TestCase):
             program, syms, _, _ = self.annotated(addition('add<T>(a,b)'))
         call = syms.funcs['addTwo'].body.stmts[0].expr
         env = {'a': Binding(TypeRef('T'), False), 'b': Binding(TypeRef('T'), False)}
-        self.assertEqual(effect_expr(call, env, syms), OVERFLOW)
+        self.assertEqual(declared_call_contract(call, env, syms).potential_failures(), OVERFLOW)
 
     def test_extra_unconditional_failure_remains_public_for_float(self):
         for body in ['add<T>(a,b)', '(a + b)']:
             program, syms, bindings, diags = self.annotated(
                 addition(body) + 'var x: Float = addTwo<Float>(1.0,2.0)')
-            self.assertEqual(effect_expr(program.items[-1].expr, bindings, syms), OVERFLOW)
-            self.assertEqual(bindings['x'].latest_write_failures, OVERFLOW)
-            self.assertEqual([d.message for d in diags], ['unhandled failures: FloatOverflow, IntegerOverflow, StringOverflow'])
+            self.assertEqual(declared_call_contract(program.items[-1].expr, bindings, syms).potential_failures(), OVERFLOW)
+            self.assertIn('x', bindings)
+            self.assertEqual([d.message for d in diags], [])
 
     def test_negatable_capability_and_unary_sugar(self):
         for body in ['neg<T>(x)', '(-x)', '-x']:
@@ -155,7 +154,7 @@ class GenericGuaranteeTests(unittest.TestCase):
                     self.assertEqual(resolved.deferred_guarantee, 'Negatable')
                     self.assertEqual(resolved.deferred_method, 'neg')
                     self.assertIsNone(resolved.implementation)
-                    self.assertEqual(effect_expr(program.items[-1].expr, bindings, syms), EMPTY_FAILURES)
+                    self.assertEqual(declared_call_contract(program.items[-1].expr, bindings, syms).potential_failures(), EMPTY_FAILURES)
                     self.assertEqual(diags.items, [])
                     self.assertEqual(output(program), expected)
 

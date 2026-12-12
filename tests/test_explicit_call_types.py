@@ -66,8 +66,8 @@ class ExplicitCallTypesTests(unittest.TestCase):
                 "StringOverflow when T in BoundedString, FloatOverflow when T in FiniteArithmetic}} "
                 "func calc(x:T,y:T) {return add<T>(x,y)} ")
         for typ, failure in (("Float", FailureId.FloatOverflow), ("Int", FailureId.IntegerOverflow)):
-            env = typecheck_program(parse(decl + f"var v:{typ} = calc<{typ}>(1,2)"), Diagnostics())
-            self.assertEqual(env["v"].latest_write_failures, {failure})
+            compile(decl + f"var v:{typ} = resolve calc<{typ}>(1,2) "
+                    f"{{ {failure.value} {{ return 0 }} }}")
         with self.assertRaisesRegex(TypecheckError, "does not guarantee Addable"):
             compile(decl + "var v:Int64 = calc<Int64>(1,2)")
 

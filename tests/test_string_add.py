@@ -59,9 +59,7 @@ class StringAddTests(unittest.TestCase):
 
     def test_short_literal_warning_and_direct_alias_contract(self):
         _, diagnostics = checked('var x: String = "A" + "B"')
-        warning, = diagnostics.items
-        self.assertEqual((warning.code, warning.message),
-                         ('UNHANDLED_FAILURES', 'unhandled failures: StringOverflow'))
+        self.assertEqual(diagnostics.items, [])
         for direct, expected in [(False, failures(FailureId.StringOverflow)), (True, EMPTY_FAILURES)]:
             self.assertEqual(builtin_failure_contract(EMPTY_FAILURES, 'core.string.add',
                                                       direct_builtin=direct), expected)
@@ -106,5 +104,5 @@ class StringAddTests(unittest.TestCase):
                                           ('Int', '1,2', 3, 'IntegerOverflow')]:
             with self.subTest(typ=typ):
                 program, diagnostics = checked(addition() + f'var x: {typ} = addTwo<{typ}>({args})')
-                self.assertEqual([d.message for d in diagnostics], ['unhandled failures: ' + failure])
+                self.assertEqual([d.message for d in diagnostics], [])
                 self.assertEqual(eval_program(program).environment['x'].value, value)
