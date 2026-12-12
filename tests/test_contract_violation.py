@@ -72,16 +72,16 @@ class ContractViolationTests(unittest.TestCase):
         printer = Mock(side_effect=RaisedFailure(FailureId.IOErr))
         with patch.dict(BUILTINS, {'core.int.print': printer}):
             self.execute('print<Int>(1) print<Int>(3)', context)
-        self.assertEqual([e.origin for e in context.failure_history], ['core.int.print'] * 2)
-        self.assertEqual([s.cause_event_id for s in context.incomplete_statements], [1, 2])
+        self.assertEqual([e.origin for e in context.failure_history], ['core.int.print'])
+        self.assertEqual([s.cause_event_id for s in context.incomplete_statements], [1])
         self.assertIsNone(context.current_call_id)
-        self.assertEqual(printer.call_count, 2)
+        self.assertEqual(printer.call_count, 1)
 
     def test_declared_root_failure_continues(self):
         context = RuntimeContext()
         stream = io.StringIO()
         with redirect_stdout(stream):
             self.execute('div(1.0,0.0)\nprint<Int>(3)', context)
-        self.assertEqual(stream.getvalue(), '3\n')
+        self.assertEqual(stream.getvalue(), '')
         self.assertIsNone(context.last_contract_violation)
         self.assertEqual(context.unresolved_pending(1), (1,))

@@ -6,14 +6,12 @@
 // tests/test_statement_continuation.py::test_nested_builtin_not_called
 // Expected stdout (ordered):
 // 1
-// 4
-// Expected warnings (static diagnostic count; braces are one diagnostic):
-// UNHANDLED_FAILURES {DivideByZero, FloatOverflow, FloatUnderflow} x 1
+// Expected warnings: none
 // Expected normal failure:
 // DivideByZero: unresolved x 1
 // Expected fatal:
 // none
-// Expected completion: normal; report_result returns 0
+// Expected completion: stops at unrecovered failure; report_result returns 1
 // Run with the README pipeline.run API; main.report_result displays unresolved/fatal results.
 
 sig mark(Int) -> Float {}

@@ -129,6 +129,7 @@ class RuntimeContext:
     def __init__(self):
         self.source_text: str | None = None
         self.last_value_contract_violation: ValueContractViolation | None = None
+        self.terminal_failure_event_id: int | None = None
         self.last_contract_violation: FailureContractViolation | None = None
         self._thunk_handles: dict[ThunkHandle, _HandleEntry] = {}
         self._next_event_id = 1

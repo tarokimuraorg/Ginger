@@ -177,16 +177,21 @@ def _eval_program(prog, env) -> Dict[str, Binding]:
 
     for index, item in enumerate(prog.items):
         if isinstance(item, ResolveStmt):
-            record_incomplete(item, index, eval_resolve_statement(item, env, syms))
+            result = eval_resolve_statement(item, env, syms)
         elif isinstance(item, (VarDecl, AssignStmt)):
             result = eval_binding_statement(item, env, syms)
-            if isinstance(result.value_result, NoValue):
-                record_incomplete(item, index, result)
-                # An unhandled failed write is a terminal diagnostic at the program boundary.
-                event = _active_runtime.get().get_event(result.cause_event_id)
-                raise MissingValueError(event, item.source_pos)
         elif isinstance(item, ExprStmt):
-            record_incomplete(item, index, eval_expr(item.expr, env=env, syms=syms))
+            result = eval_expr(item.expr, env=env, syms=syms)
+        else:
+            continue
+
+        if isinstance(result.value_result, NoValue):
+            record_incomplete(item, index, result)
+            context = _active_runtime.get()
+            context.terminal_failure_event_id = result.cause_event_id
+            if isinstance(item, (VarDecl, AssignStmt)):
+                raise MissingValueError(context.get_event(result.cause_event_id), item.source_pos)
+            break
 
     return env
 

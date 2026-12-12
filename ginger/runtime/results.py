@@ -98,6 +98,7 @@ class ExecutionResult:
     failure_inputs: tuple[FailureInput, ...] = field(default=(), compare=False)
 
     missing_value_error: MissingValueError | None = None
+    terminal_failure_event_id: int | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "environment", MappingProxyType(dict(self.environment)))
@@ -119,7 +120,7 @@ class ExecutionResult:
                    ValueContractViolationSnapshot.from_violation(value_violation) if value_violation else None,
                    context.failed_value_uses, context.source_text,
                    context.value_flow_steps, context.value_recoveries,
-                   context.failure_inputs)
+                   context.failure_inputs, terminal_failure_event_id=context.terminal_failure_event_id)
 
     @property
     def unresolved_events(self) -> tuple[FailureEvent, ...]:

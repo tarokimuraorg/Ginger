@@ -106,7 +106,7 @@ class ResolveTests(unittest.TestCase):
 
     def test_partial_statement_resolve_and_continuation(self):
         for failure, out, status in (("DivideByZero", "1\n3\n", "resolved"),
-                                     ("FloatOverflow", "3\n", "unresolved")):
+                                     ("FloatOverflow", "", "unresolved")):
             result, stdout = self.public_result(
                 f"resolve div(1.0,0.0) {{ {failure} {{ print<Int>(1) }} }} print<Int>(3)")
             self.assertEqual(stdout, out)
@@ -175,7 +175,7 @@ class ResolveTests(unittest.TestCase):
         with patch.dict(BUILTINS, {"test.ioFail": fail}):
             result, out = self.public_result(source)
         fail.assert_called_once_with()
-        self.assertEqual(out, "3\n")
+        self.assertEqual(out, '')
         original, child = result.unresolved_events
         self.assertEqual(child.caused_by, original.event_id)
         self.assertEqual(result.incomplete_statements[-1].cause_event_id, child.event_id)
@@ -185,10 +185,10 @@ class ResolveTests(unittest.TestCase):
         expr = "add<Int>(9007199254740991,1)"
         result, out = self.public_result(f"resolve {expr} {{ IntegerOverflow {{ {expr} print<Int>(1) }} }} {expr}")
         self.assertEqual(out, "")
-        original, child, later = result.failure_history
-        self.assertEqual(result.unresolved_events, (original, child, later))
+        original, child = result.failure_history
+        self.assertEqual(result.unresolved_events, (original, child))
         self.assertEqual(child.caused_by, original.event_id)
-        self.assertIsNone(later.caused_by)
+        self.assertEqual(result.terminal_failure_event_id, child.event_id)
         self.assertFalse(result.value_recoveries)
 
     def test_delayed_division_keeps_latent_contract_and_event_identity(self):
@@ -243,13 +243,13 @@ class ResolveTests(unittest.TestCase):
                 with patch.dict(BUILTINS, {'core.int.print': printer}):
                     if isinstance(error, RaisedFailure):
                         evaluator._eval_program_with_context(checked(source)[0], context, env)
-                        self.assertEqual([e.caused_by for e in context.failure_history], [None, 1, None])
+                        self.assertEqual([e.caused_by for e in context.failure_history], [None, 1])
                     else:
                         with self.assertRaises(expected):
                             evaluator._eval_program_with_context(checked(source)[0], context, env)
                         printer.assert_called_once_with(2)
                 self.assertNotIn('x', env)
-                self.assertEqual(len(context.failure_history), 3 if isinstance(error, RaisedFailure) else 1)
+                self.assertEqual(len(context.failure_history), 2 if isinstance(error, RaisedFailure) else 1)
                 self.assertEqual(context.failure_history[0].status, FailureStatus.UNRESOLVED)
                 self.assertIsNone(context.current_call_id)
                 with context.call('later') as frame:
@@ -325,22 +325,22 @@ class AssignmentRecoveryTests(unittest.TestCase):
                     self.assertEqual(result.failure_history[1].caused_by, 1)
 
     def test_later_write_does_not_select_prior_overflow_or_clear_history(self):
-        source = ("var x: Float = 10.0 mul<Float>(1e308,1e308) x = 20.0 "
+        source = ("var x: Float = 10.0 resolve mul<Float>(1e308,1e308) { FloatOverflow {} } x = 20.0 "
                   "resolve div(1.0,0.0) { FloatOverflow { print<Int>(999) } }")
         result, out = self.public_result(source)
         self.assertEqual(out, "")
         self.assertEqual(result.environment["x"].value, 20.0)
-        self.assertEqual([e.failure_id for e in result.unresolved_events],
+        self.assertEqual([e.failure_id for e in result.failure_history],
                          [FailureId.FloatOverflow, FailureId.DivideByZero])
         self.assertFalse(result.value_recoveries)
 
     def test_same_failure_events_and_warnings_are_separate(self):
-        source = ("add<Int>(9007199254740991,1) "
+        source = ("resolve add<Int>(9007199254740991,1) { IntegerOverflow {} } "
                   "resolve add<Int>(9007199254740991,2) { IntegerOverflow {} }")
         result, _ = self.public_result(source)
         older, later = result.failure_history
         self.assertNotEqual(older.event_id, later.event_id)
-        self.assertEqual(result.unresolved_events, (older,))
+        self.assertEqual(result.unresolved_events, ())
         self.assertEqual(self.warning_messages(source), [])
 
     def test_later_handler_cannot_recover_failed_write(self):
@@ -367,11 +367,11 @@ class AssignmentRecoveryTests(unittest.TestCase):
     def test_force_assignment_and_thunk_snapshot(self):
         source = ("sigtype CheckedInt() -> Int { failure { IntegerOverflow } } "
                   "var t: Thunk<CheckedInt> = thunk(add<Int>(9007199254740991,1)) "
-                  "force(t) var x: Int = 10 x = resolve force(t) { IntegerOverflow { return 1 } }")
+                  "resolve force(t) { IntegerOverflow {} } var x: Int = 10 x = resolve force(t) { IntegerOverflow { return 1 } }")
         result, _ = self.public_result(source)
         self.assertEqual(result.environment["x"].value, 1)
         self.assertIsInstance(result.environment["t"].value, ThunkValue)
-        self.assertEqual([e.event_id for e in result.unresolved_events], [1])
+        self.assertEqual([e.event_id for e in result.unresolved_events], [])
         self.assertEqual(result.value_recoveries[0].failure_event_id, 2)
 
     def test_independent_pending_in_callee_survives_caller_assignment(self):

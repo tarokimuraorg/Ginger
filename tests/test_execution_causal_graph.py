@@ -231,7 +231,7 @@ class SourceAwareCausalTraceTests(unittest.TestCase):
         source = """
 sig risky() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }
 func risky() { div(1.0,0.0) return 1.0 }
-risky()
+resolve risky() { DivideByZero {} }
 risky()
 """
         result = run(source)
@@ -248,7 +248,7 @@ risky()
         self.assertIn("Origin source: line 3, column 16:", result.explain_failure(1))
         self.assertIn("Origin source: line 3, column 16:", result.explain_failure(2))
         self.assertIn("Value source: line 3, column 16:", result.explain_incomplete(1))
-        self.assertIn("Value source: line 3, column 16:", result.explain_incomplete(3))
+        self.assertIn("Value source: line 3, column 16:", result.explain_incomplete(2))
 
     def test_source_locations_do_not_change_failure_event_semantic_equality(self):
         left = run("var x: Float = div(1.0,0.0)")
@@ -560,7 +560,7 @@ var b: Float = div(a,0.0)"""
 }
 func risky(p: Float) { div(p, 0.0) return p }
 var a: Float = 1.0
-risky(a)
+resolve risky(a) { DivideByZero {} }
 risky(a)"""
         result = run(source)
         self.assertEqual(len(result.failure_history), 2)
@@ -637,7 +637,7 @@ var c: Float = div(b, 0.0)"""
 func make(p: Float) { return add<Float>(p, 1.0) }
 var a: Float = make(1.0)
 var b: Float = make(2.0)
-div(a,0.0)
+resolve div(a,0.0) { DivideByZero {} }
 div(b,0.0)"""
         result = run(source)
         self.assertEqual(len(result.failure_history), 2)

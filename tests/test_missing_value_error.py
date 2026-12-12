@@ -23,9 +23,9 @@ class MissingValueTests(unittest.TestCase):
         self.assertEqual(len(result.value_recoveries), 1)
 
     def test_statement_handles_one_direct_event(self):
-        result, out = self.execute(f"{OVERFLOW}\nresolve {OVERFLOW} {{ IntegerOverflow {{ print<Int>(1) }} }}")
+        result, out = self.execute(f"resolve {OVERFLOW} {{ IntegerOverflow {{}} }}\nresolve {OVERFLOW} {{ IntegerOverflow {{ print<Int>(1) }} }}")
         self.assertEqual(out, "1\n")
-        self.assertEqual([e.status.value for e in result.failure_history], ["unresolved", "resolved"])
+        self.assertEqual([e.status.value for e in result.failure_history], ["resolved", "resolved"])
         self.assertFalse(result.value_recoveries)
 
     def test_success_skips_handler(self):
@@ -35,7 +35,7 @@ class MissingValueTests(unittest.TestCase):
 
     def test_unmatched_continues(self):
         result, out = self.execute(f"resolve {OVERFLOW} {{ }}\nprint<Int>(2)")
-        self.assertEqual(out, "2\n")
+        self.assertEqual(out, '')
         self.assertEqual(len(result.unresolved_events), 1)
 
     def test_handler_failure_is_independent(self):
@@ -92,16 +92,16 @@ class MissingValueTests(unittest.TestCase):
             var n: Int = 9007199254740991
             var t: Thunk<Later> = thunk(add<Int>(n, 1))
             n = 0
-            force(t)
+            resolve force(t) { IntegerOverflow {} }
             resolve force(t) { IntegerOverflow { print<Int>(3) } }
         """)
         self.assertEqual(out, "3\n")
-        self.assertEqual([e.status.value for e in result.failure_history], ["unresolved", "resolved"])
+        self.assertEqual([e.status.value for e in result.failure_history], ["resolved", "resolved"])
 
     def test_return_requires_value(self):
         result, out = self.execute(f"sig f() -> Int {{ failure {{ IntegerOverflow }} }} "
                                    f"func f() {{ return {OVERFLOW} }} f() print<Int>(2)")
-        self.assertEqual(out, "2\n")
+        self.assertEqual(out, '')
         self.assertEqual(result.incomplete_statements[-1].cause_event_id, 1)
 
     def test_value_with_independent_failure_skips_handler(self):

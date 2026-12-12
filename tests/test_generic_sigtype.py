@@ -61,7 +61,7 @@ var c: Int = force(force(outer))
         """
         source = prefix + f"var t: Thunk<Checked<Int>> = thunk(add<Int>({INT_MAX},1)) "
         self.assertFalse(run(source).failure_history)
-        result = run(source + "force(t) force(t)")
+        result = run(source + "resolve force(t) { IntegerOverflow {} } force(t)")
         self.assertEqual([e.failure_id for e in result.failure_history], [FailureId.IntegerOverflow] * 2)
         compile(prefix + "sig f(Thunk<Checked<Float>>) -> Float {} "
                 "func f(t: Thunk<Checked<Float>>) { return force(t) }")

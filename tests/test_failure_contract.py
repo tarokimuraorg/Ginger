@@ -145,7 +145,7 @@ func g() { f() }
         program, diags = checked(prefix + "middle()\nprint<Int>(3)")
         self.assertEqual([d.code for d in diags], [])
         _, context, stdout = recorded(program)
-        self.assertEqual(stdout, '3\n')
+        self.assertEqual(stdout, '')
         self.assertEqual([e.failure_id for e in context.failure_history], [FailureId.DivideByZero])
 
     def test_builtin_contract_is_visible_and_resolvable(self):

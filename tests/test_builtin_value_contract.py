@@ -212,6 +212,7 @@ class BuiltinValueContractTests(unittest.TestCase):
             with self.assertRaises(ValueContractViolation):
                 self.bridge('Int', value, context)
             snapshot = ExecutionResult.from_context({}, context)
+            self.assertIsNone(snapshot.terminal_failure_event_id)
             violation = snapshot.value_contract_violation
             self.assertLess(len(str(violation)), 600)
             context.last_value_contract_violation.reason = 'changed'

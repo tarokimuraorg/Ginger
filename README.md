@@ -762,7 +762,7 @@ resolve add<Int>(9007199254740991, 1) {
 
 関数本体や handler は未回復の failure で中断し、後続の文や副作用を実行しません。handler 自身が失敗すると、新しいイベントの `caused_by` は元のイベントを指し、その handler の外へ新しい failure が伝播します。
 
-トップレベルでは当面、独立した式文・resolve 文の failure を記録して次の文へ進みます。初期化・再代入が未回復の failure で終わると、その書き込みで停止し、公開 API の `result.missing_value_error` に原因イベント ID と利用位置を記録します。失敗した初期化は binding を作らず、再代入では旧値を保持します。
+トップレベルは文を順に実行します。式文・resolve 文・初期化・再代入の直接の結果が `NoValue` なら、その文で停止し、CLI は終了コード 1 を返します。終了原因は `result.terminal_failure_event_id` で参照できます。正常な Unit や回復済みの文では続行し、履歴に残ったイベントだけでは停止しません。初期化・再代入では `result.missing_value_error` にも原因イベント ID と利用位置を記録します。失敗した初期化は binding を作らず、再代入では旧値を保持します。
 
 ## 属性構文の廃止
 
@@ -950,7 +950,7 @@ Addableの操作能力とTypeGroup所属は独立し、登録によってbuiltin
 
 以下は Result 伝播導入前の仕様です。現在の実行規則は「failure と resolve」を参照してください。
 
-宣言済みfailureは引き続きイベントとして保持し、statement単位で継続できます。unresolvedであること自体は契約違反ではなく、root programは未処理イベントを保持できます。
+宣言済みfailureはイベントとして保持し、その文で回復すれば次の文へ進みます。unresolvedであること自体は契約違反ではなく、root programは未処理イベントを保持できます。
 
 builtinは引数評価後、実装自身が送出したRaisedFailureだけを、具体化済みのsig契約と選択された実装のruntime契約を扱う `builtin_failure_contract` で照合します。caller-visible な静的 conditional contract とは区別します。直接builtin aliasやcustom builtinも自身のsig契約で判定し、callerの宣言で救済しません。未宣言failureは通常イベントを作らず、fatalな `FailureContractViolation` として停止します。Python内部例外はこの型へ変換しません。
 
