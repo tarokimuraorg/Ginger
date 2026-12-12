@@ -11,13 +11,12 @@
 // 1
 // 2
 // 123
-// Expected warnings (static diagnostic count; braces are one diagnostic):
-// UNHANDLED_FAILURES {IntegerOverflow} x 2
+// Expected warnings: none
 // Expected normal failure:
 // IntegerOverflow: unresolved x 1
 // Expected fatal:
 // none
-// Expected completion: normal; report_result returns 0
+// Expected completion: stops at unrecovered failure; report_result returns 1
 // Run with the README pipeline.run API; main.report_result displays unresolved/fatal results.
 
 sigtype CheckedInt() -> Int { failure { IntegerOverflow } }

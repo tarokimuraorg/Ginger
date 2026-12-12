@@ -52,8 +52,8 @@ class ReturnForceRuntimeTests(unittest.TestCase):
             'var t: Thunk<DeferredDivision> = make()\n')
         result, _ = self.run_source(source)
         self.assertEqual(result.failure_history, ())
-        result, stdout = self.run_source(source + 'use(t)\nuse(t)\nprint<Int>(3)')
-        self.assertEqual(stdout, '3\n')
+        result, stdout = self.run_source(source + 'resolve use(t) { DivideByZero {} }\nuse(t)\nprint<Int>(3)')
+        self.assertEqual(stdout, '')
         self.assertEqual([e.call_id for e in result.failure_history], [3, 4])
         self.assertEqual([e.event_id for e in result.failure_history], [1, 2])
         self.assertTrue(all(result.call_frames[e.call_id].function_name == 'use' for e in result.failure_history))
@@ -87,7 +87,7 @@ class ReturnForceRuntimeTests(unittest.TestCase):
     def test_force_builtin_violation_and_python_error(self):
         result, stdout = self.run_source('sigtype DeferredFloat() -> Float { failure { Never } }\nsig raw(Float,Float) -> Float { builtin core.float.div }\n'
             'var t: Thunk<DeferredFloat> = thunk(raw(1.0,0.0))\nprint<Float>(force(t))\nprint<Int>(99)')
-        self.assertEqual(stdout, '99\n')
+        self.assertEqual(stdout, '')
         self.assertIsNone(result.contract_violation)
         self.assertEqual(len(result.unresolved_events), 1)
         with patch.dict(BUILTINS, {'core.int.print': lambda x: (_ for _ in ()).throw(TypeError('bug'))}):
@@ -103,7 +103,7 @@ class ReturnForceRuntimeTests(unittest.TestCase):
             result, stdout = self.run_source('sigtype DeferredDivision() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\nsig f() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
                 'func f() { return div(1.0,0.0)\nprint<Int>(99) }\n'
                 'var t: Thunk<DeferredDivision> = thunk(f())\nprint<Float>(force(t))\nprint<Int>(99)')
-        self.assertEqual(stdout, '99\n')
+        self.assertEqual(stdout, '')
         self.assertIsNone(result.contract_violation)
         self.assertEqual(result.failure_history[0].event_id, 1)
         self.assertEqual(result.unresolved_events, result.failure_history)
@@ -122,6 +122,6 @@ class ReturnForceRuntimeTests(unittest.TestCase):
                 return result
             with patch('ginger.eval.eval_expr', side_effect=narrow):
                 result, stdout = self.run_source(prefix + f'sigtype DeferredDivision() -> Float {{ failure {{ DivideByZero, FloatOverflow, FloatUnderflow }} }}\nvar t: Thunk<DeferredDivision> = thunk({expression})\nprint<Float>(force(t))\nprint<Int>(99)')
-            self.assertEqual(stdout, '99\n')
+            self.assertEqual(stdout, '')
             self.assertIsNone(result.contract_violation)
             self.assertEqual(result.failure_history[0].event_id, 1)

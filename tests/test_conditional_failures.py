@@ -154,7 +154,7 @@ class ConditionalFailureTests(unittest.TestCase):
         self.assertEqual(declared_call_contract(program.items[-2].expr, env, syms).potential_failures(), EMPTY_FAILURES)
         self.assertEqual(diagnostics.items, [])
         program, _ = checked(source + 'print<Float>(force(floatThunk))\n'
-                             'force(intThunk)\nforce(intThunk)')
+                             'resolve force(intThunk) { IntegerOverflow {} }\nforce(intThunk)')
         _, context, stdout = recorded(program)
         self.assertEqual(stdout, '3.0\n')
         self.assertEqual([e.failure_id for e in context.failure_history],

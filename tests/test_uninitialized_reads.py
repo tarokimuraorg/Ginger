@@ -33,7 +33,7 @@ class UninitializedReadTests(unittest.TestCase):
     def test_independent_statement_continues(self):
         env, context, stdout = recorded(checked(
             'div(1.0,0.0)\nprint<Int>(999)')[0])
-        self.assertEqual(stdout, '999\n')
+        self.assertEqual(stdout, '')
         self.assertFalse(env)
         self.assertEqual(len(context.failure_history), 1)
         self.assertEqual(context.failure_history[0].status, FailureStatus.UNRESOLVED)

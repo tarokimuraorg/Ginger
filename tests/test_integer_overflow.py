@@ -49,7 +49,7 @@ class IntegerOverflowTests(unittest.TestCase):
                 self.assertEqual([d.message for d in diags], [])
                 env, context, stdout = recorded(program)
                 self.assertNotIn('y', env)
-                self.assertEqual(stdout, '999\n')
+                self.assertEqual(stdout, '')
                 self.assertEqual(context.failure_history[0].failure_id, FailureId.IntegerOverflow)
                 with self.assertRaises(RaisedFailure) as raised:
                     call_builtin(f'core.int.{op}', a, b)
@@ -125,7 +125,7 @@ class IntegerOverflowTests(unittest.TestCase):
         program, _ = checked('mul<Float>(' + format(1e308, '.1f') + ',2.0)\nprint<Int>(7)')
         env, context, stdout = recorded(program)
         self.assertNotIn('x', env)
-        self.assertEqual(stdout, '7\n')
+        self.assertEqual(stdout, '')
         self.assertEqual([e.failure_id for e in context.failure_history], [FailureId.FloatOverflow])
         self.assertEqual(context.failure_history[0].status.value, 'unresolved')
 

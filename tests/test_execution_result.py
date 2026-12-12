@@ -25,6 +25,22 @@ class ExecutionResultTests(unittest.TestCase):
         self.assertIsInstance(result, ExecutionResult)
         return result, stream.getvalue()
 
+    def test_unresolved_history_does_not_stop_successful_statements(self):
+        from ginger.cli import report_result
+
+        context = RuntimeContext()
+        with context.call("earlier") as frame:
+            event = context.register_failure(FailureId.IOErr, origin="earlier", call_id=frame.call_id)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            env = evaluator._eval_program_with_context(compile('print<Int>(1) print<Int>(2)'), context)
+        result = ExecutionResult.from_context(env, context)
+        self.assertEqual(out.getvalue(), '1\n2\n')
+        self.assertEqual(result.unresolved_events, (event,))
+        self.assertIsNone(result.terminal_failure_event_id)
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(report_result(result), 0)
+
     def test_normal_public_entry_points(self):
         for entry in (execute, evaluator.eval_program):
             result = entry(compile('var x: Int = 3'))
@@ -36,15 +52,17 @@ class ExecutionResultTests(unittest.TestCase):
     def test_unresolved_multiple_events_and_incomplete_bindings(self):
         result, stdout = self.capture('div(1.0,0.0)\n'
                                       'div(2.0,0.0)\nvar y: Int = 3\nprint<Int>(y)')
-        self.assertEqual(stdout, '3\n')
+        self.assertEqual(stdout, '')
         self.assertNotIn('x', result.environment)
-        self.assertEqual(result.environment['y'].value, 3)
-        self.assertEqual([e.event_id for e in result.unresolved_events], [1, 2])
+        self.assertNotIn('y', result.environment)
+        self.assertEqual(result.terminal_failure_event_id, 1)
+        self.assertIsNone(result.missing_value_error)
+        self.assertEqual([e.event_id for e in result.unresolved_events], [1])
         self.assertIsNone(result.contract_violation)
         record = result.incomplete_statements[0]
         self.assertEqual((record.scope, record.statement_index, record.statement_kind,
                           record.call_id, record.related_event_ids), ('<program>', 0, 'ExprStmt', 1, (1,)))
-        self.assertEqual(result.call_frames[1].pending_event_ids, (1, 2))
+        self.assertEqual(result.call_frames[1].pending_event_ids, (1,))
 
     def test_resolved_and_caused_by(self):
         result, _ = self.capture('var x: Float = resolve div(1.0,0.0) '
@@ -205,8 +223,8 @@ class ExecutionResultTests(unittest.TestCase):
     def test_cli_diagnostics_and_exit_codes(self):
         cases = [('', 0, ''),
                  ('var x: Float = resolve div(1.0,0.0) { DivideByZero { return 2 } }', 0, ''),
-                 ('div(1.0,0.0)\ndiv(2.0,0.0)\nprint<Int>(3)', 0, 'Unresolved failure: DivideByZero'),
-                 ('sig raw(Float,Float) -> Float { builtin core.float.div }\nprint<Float>(raw(1.0,0.0))\nprint<Int>(3)', 0, 'Unresolved failure: DivideByZero')]
+                 ('div(1.0,0.0)\ndiv(2.0,0.0)\nprint<Int>(3)', 1, 'Unresolved failure: DivideByZero'),
+                 ('sig raw(Float,Float) -> Float { builtin core.float.div }\nprint<Float>(raw(1.0,0.0))\nprint<Int>(3)', 1, 'Unresolved failure: DivideByZero')]
         for source, code, diagnostic in cases:
             with self.subTest(source=source):
                 out, err = io.StringIO(), io.StringIO()
@@ -215,8 +233,8 @@ class ExecutionResultTests(unittest.TestCase):
                 self.assertIn(diagnostic, err.getvalue())
                 self.assertNotIn('Traceback', err.getvalue())
                 if 'Unresolved' in diagnostic:
-                    self.assertEqual(out.getvalue(), '3\n')
-                    count = 1 if 'raw(' in source else 2
+                    self.assertEqual(out.getvalue(), '')
+                    count = 1
                     self.assertEqual(err.getvalue().count('Unresolved failure:'), count)
                     self.assertIn(f'event: #{count}', err.getvalue())
                 elif code:

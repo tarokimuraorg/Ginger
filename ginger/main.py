@@ -17,7 +17,7 @@ def report_result(result) -> int:
     if result.value_contract_violation is not None:
         print(result.value_contract_violation, file=sys.stderr)
         return 1
-    return 0
+    return int(result.terminal_failure_event_id is not None)
 
 
 def main() -> int:

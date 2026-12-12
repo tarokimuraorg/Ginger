@@ -60,7 +60,7 @@ class BuiltinBridgeTests(unittest.TestCase):
         stream = io.StringIO()
         with patch('ginger.eval.invoke_builtin', side_effect=observe), redirect_stdout(stream):
             self.run_source('div(1.0,0.0)\nprint<Int>(3)')
-        self.assertEqual(stream.getvalue(), '3\n')
+        self.assertEqual(stream.getvalue(), '')
         self.assertEqual(len(self.context.failure_history), 1)
         event = self.context.failure_history[0]
         self.assertEqual((event.failure_id, event.status, event.origin),

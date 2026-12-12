@@ -62,7 +62,7 @@ class CallFrameTests(unittest.TestCase):
                 'func f() { div(1.0,0.0)\nreturn 3 }\n'
                 'sig u() -> Unit { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
                 'func u() { div(1.0,0.0) }\n'
-                'add<Int>(f(),1)\nu()')
+                'resolve f() { DivideByZero {} }\nu()')
         self.assertEqual(stdout, '')
         self.assertEqual([r.cause_event_id for r in results], [1, 2])
         self.assertEqual([r.value_result for r in results], [NoValue(), NoValue()])
@@ -80,7 +80,7 @@ class CallFrameTests(unittest.TestCase):
 
     def test_repeated_calls_and_top_level_origin(self):
         self.run_source('sig f() -> Unit { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
-                        'func f() { div(1.0,0.0) }\nf()\nf()\ndiv(1.0,0.0)')
+                        'func f() { div(1.0,0.0) }\nresolve f() { DivideByZero {} }\nresolve f() { DivideByZero {} }\ndiv(1.0,0.0)')
         self.assertEqual([e.call_id for e in self.context.failure_history], [2, 3, 1])
         self.assertEqual([e.event_id for e in self.context.failure_history], [1, 2, 3])
         self.assertEqual(self.context.get_call(1).pending_event_ids, (1, 2, 3))
