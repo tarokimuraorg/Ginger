@@ -8,8 +8,8 @@ from ginger.builtin import BUILTINS
 from ginger.core.failure_spec import FailureId, failures
 from ginger.errors import EvalError
 from ginger.runtime.context import RuntimeContext
-from ginger.runtime.failures import FailureContractViolation, FailureStatus, RaisedFailure
-from ginger.runtime.results import Value
+from ginger.runtime.failures import FailureStatus
+from ginger.runtime.results import NoValue
 from test_failure_contract import checked
 
 
@@ -37,8 +37,8 @@ class CallFrameTests(unittest.TestCase):
             'sig a() -> Int { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
             'sig b() -> Int { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
             'func a() { return b() }\nfunc b() { div(1.0,0.0)\nreturn 3 }\n'
-            'var x: Int = a()\nprint<Int>(x)')
-        self.assertEqual((env['x'].value, stdout), (3, '3\n'))
+            'a()')
+        self.assertEqual(stdout, '')
         self.assertEqual(len(self.context.failure_history), 1)
         event, = self.context.failure_history
         self.assertEqual((event.call_id, event.origin, event.status),
@@ -62,10 +62,10 @@ class CallFrameTests(unittest.TestCase):
                 'func f() { div(1.0,0.0)\nreturn 3 }\n'
                 'sig u() -> Unit { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
                 'func u() { div(1.0,0.0) }\n'
-                'var x: Int = add<Int>(f(),1)\nlet unit: Unit = u()\nprint<Int>(x)')
-        self.assertEqual(stdout, '4\n')
-        self.assertIsNone(env['unit'].value)
-        self.assertEqual([r.value_result for r in results], [Value(3), Value(None)])
+                'add<Int>(f(),1)\nu()')
+        self.assertEqual(stdout, '')
+        self.assertEqual([r.cause_event_id for r in results], [1, 2])
+        self.assertEqual([r.value_result for r in results], [NoValue(), NoValue()])
         self.assertEqual([r.related_event_ids for r in results], [(1,), (2,)])
         self.assertEqual(self.context.get_call(1).pending_event_ids, (1, 2))
 
@@ -74,7 +74,7 @@ class CallFrameTests(unittest.TestCase):
             self.run_source('sig f() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } } '
                             'func f() { return div(1.0,0.0) } var x: Float = f() print<Int>(3)')
         self.assertEqual(stopped.exception.cause_event_id, 1)
-        self.assertEqual([r.call_id for r in self.context.incomplete_statements], [2])
+        self.assertEqual([r.call_id for r in self.context.incomplete_statements], [2, 1])
         for call in self.context.call_frames.values():
             self.assertEqual(call.pending_event_ids, (1,))
 
@@ -97,7 +97,7 @@ class CallFrameTests(unittest.TestCase):
         self.assertIsNone(self.context.current_call_id)
 
     def test_fatal_cleanup_preserves_original_error_and_prior_pending(self):
-        for error in (TypeError('bug'), EvalError('bug'), RaisedFailure(FailureId.IOErr)):
+        for error in (TypeError('bug'), EvalError('bug')):
             with self.subTest(error=error):
                 self.context = RuntimeContext()
                 seen = []
@@ -105,15 +105,14 @@ class CallFrameTests(unittest.TestCase):
                     seen.append(self.context.current_call_id)
                     raise error
                 with patch.dict(BUILTINS, {'core.int.print': fail}):
-                    with self.assertRaises(FailureContractViolation if isinstance(error, RaisedFailure) else type(error)) as raised:
+                    with self.assertRaises(type(error)) as raised:
                         self.run_source('sig f() -> Unit { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
-                                        'func f() { div(1.0,0.0)\nprint<Int>(1) }\nf()\nprint<Int>(3)')
-                if not isinstance(error, RaisedFailure):
-                    self.assertIs(raised.exception, error)
+                                        'func f() { resolve div(1.0,0.0) { DivideByZero {} }\nprint<Int>(1) }\nf()\nprint<Int>(3)')
+                self.assertIs(raised.exception, error)
                 self.assertEqual(seen, [2])
                 self.assertIsNone(self.context.current_call_id)
                 self.assertEqual(self.context.get_call(1).pending_event_ids,
-                                 () if isinstance(error, RaisedFailure) else (1,))
+                                 ())
                 self.assertEqual(len(self.context.failure_history), 1)
 
     def test_scope_restores_parent_on_fatal_exit(self):

@@ -253,7 +253,7 @@ print<Float>(x)
 
 **generic 演算の failure 契約:** add / sub / mul は `failure { IntegerOverflow when T in BoundedArithmetic }` と `failure { FloatOverflow when T in FiniteArithmetic }` を公開し、mul だけが `failure { FloatUnderflow when T in FiniteArithmetic }` を追加します。T = Int なら `{IntegerOverflow}`、T = Float の add / sub は `{FloatOverflow}`、mul は `{FloatOverflow, FloatUnderflow}` です。add はさらに `StringOverflow when T in BoundedString` を宣言し、標準の BoundedString には String が所属します。div は `{DivideByZero, FloatOverflow, FloatUnderflow}` を公開します。引数式の failure は別途合算します。FiniteArithmetic / BoundedArithmetic は TypeGroup であり、演算能力とは独立し、標準登録は Float / Int のみです。Int64 算術は未対応です。
 
-`ginger/builtin.py` の `INT_ARITHMETIC_FAILURES`・`FLOAT_ARITHMETIC_FAILURES` と `builtin_failure_contract` は、`core.int.add/sub/mul` と `core.float.add/sub/mul/div` が実際に送出する failure の runtime 検証に引き続き使用します。caller-visible な条件付き宣言と Python 実装の契約は別に保持します。条件付き宣言に表現されていない実装由来 failure は、選択された具体実装から静的 effect に合算し、generic 本体では同じ guarantee / method に登録された実装だけを保守的に合算します。式全体の effect は引数評価も含み、未処理警告や Thunk の潜在契約の検査に使います。
+`ginger/builtin.py` の `INT_ARITHMETIC_FAILURES`・`FLOAT_ARITHMETIC_FAILURES` と `builtin_failure_contract` は、`core.int.add/sub/mul` と `core.float.add/sub/mul/div` の実装に対応する静的 effect の計算に使用します。caller-visible な条件付き宣言と Python 実装の契約は別に保持します。条件付き宣言に表現されていない実装由来 failure は、選択された具体実装から静的 effect に合算し、generic 本体では同じ guarantee / method に登録された実装だけを保守的に合算します。式全体の effect は引数評価も含み、未処理警告や Thunk の潜在契約の検査に使います。
 
 型に基づく契約なので `add<Int>(1,2)` も IntegerOverflow の可能性を持ちます。値に基づく除外はしません。resolve 資格検査、failureset、Thunk の latent failure に統合しています。余分な failure をユーザー関数が宣言する既存ルールは維持し、その宣言は呼び出し側でも有効です。
 
@@ -281,13 +281,13 @@ return 式でもgeneric呼び出しには型引数が必要です。戻り値に
 | 独自 builtin sig / impl | argument / return 境界で標準型の representation / 値域を検証。不正な値は ValueContractViolation |
 | Python API の直接呼び出し | Cell / 外部 environment の注入などは全面検証しない |
 
-内部 catalog / AST で構築した独自 builtin sig は自身の failure 宣言を維持し、Python 実装から自動推論しません。例えば標準 `core.int.add` を直接参照する独自 sig でも、呼び出し側へ IntegerOverflow を公開する責任は宣言側にあります。標準実装 ID を参照しただけで標準の conditional contract を自動付与しません。runtime の標準算術結果検査は実行され、alias 自身の契約にない failure を送出した場合は FailureContractViolation になります。Float 実装の alias も、add / sub は FloatOverflow、mul / div は FloatOverflow / FloatUnderflow、div はさらに DivideByZero の宣言を自身で持つ必要があります。
+内部 catalog / AST で構築した独自 builtin sig は自身の failure 宣言を維持し、Python 実装から自動推論しません。例えば標準 `core.int.add` を直接参照する独自 sig でも、呼び出し側へ IntegerOverflow を公開する責任は宣言側にあります。標準実装 ID を参照しただけで標準の conditional contract を自動付与しません。alias の宣言に含まれない failure も実行時には伝播します。
 
 builtin return validation は Int / Int64 の exact Python int と範囲、Float の exact Python float と有限であること、Bool、Ordering、Slope、Unit を検証します。Float の型違い（int / bool / None / float subclass など）は `wrong_python_type`、NaN / ±inf は `non_finite` reason の ValueContractViolation です。subnormal は builtin / custom builtin 戻り値、初期化・再代入・読み出し、関数引数・戻り値、Thunk / force、外部実行 API の各境界で正常値です。ValueContractViolation は fatal で FailureEvent を作らず、resolve 不可、不正値を公開せず、`ExecutionResult.value_contract_violation` に記録します。登録済みの Box / Pair などの opaque 型は従来どおり通過します。String は Python の str と型が完全に一致し、スカラー値の範囲と長さを満たすことを検証します。
 
 Phase 3C では custom builtin の `Thunk<SigTypeName>` return を後述の handle adapter で internal value に戻した後、Phase 2.5 の共通 `validate_runtime_value` を適用します。`isinstance(value, ThunkValue)` を要求し、保存された `potential_failure_contract` が公開 TypeRef の `latent_failures` 以下であることを、正規化済み FailureSet の包含関係で検証します。外形違反は `wrong_python_type`、保存契約の超過は `contract_mismatch` の ValueContractViolation です。内部式はこの時点では評価しません。
 
-`force` は既存の実 failure 契約検証後、Value の場合だけ具体化済み result TypeRef で同じ validator を適用します。標準6型の成功値を検査し、NaN / ±inf などを caller・assignment・後続処理へ公開する前に fatal に停止します。NoValue は検査対象外です。診断 snapshot は expected TypeRef、Python type、安全な値表現、reason、call ID と境界を保持し、force は `boundary_kind="thunk"`、`implementation="force"` で識別します。nested Thunk は force ごとに一層だけ外形と保存契約を検査し、内側の式を先行評価しません。ThunkValue は result TypeRef を保持せず、force 式の静的型と call frame の type binding による既存の型置換を正本にします。generic T も Python 値から推測しません。Box / Pair / MissingType などを result に持つ Thunk も外形と保存契約は検査しますが、opaque payload の representation は検査しません。
+`force` は評価が成功した場合に具体化済み result TypeRef で同じ validator を適用します。標準6型の成功値を検査し、NaN / ±inf などを caller・assignment・後続処理へ公開する前に fatal に停止します。NoValue は検査対象外です。診断 snapshot は expected TypeRef、Python type、安全な値表現、reason、call ID と境界を保持し、force は `boundary_kind="thunk"`、`implementation="force"` で識別します。nested Thunk は force ごとに一層だけ外形と保存契約を検査し、内側の式を先行評価しません。ThunkValue は result TypeRef を保持せず、force 式の静的型と call frame の type binding による既存の型置換を正本にします。generic T も Python 値から推測しません。Box / Pair / MissingType などを result に持つ Thunk も外形と保存契約は検査しますが、opaque payload の representation は検査しません。
 
 Phase 3A では runtime value contract を producer / consumer 双方で検証します。共通の `prepare_typed_value` は source TypeRef の検証 → widening → target TypeRef の検証を行います。`Int -> Float` / `Int -> Int64` の変換規則は変更せず、範囲外 Int や Bool-as-Int が変換により正常値になる前に停止します。`numeric.widen_value` は pure conversion helper のままです。
 
@@ -744,7 +744,7 @@ catalog の `failures` は従来の文字列と条件付き object を混在で�
 
 ユーザー関数の `sig.failure` は、その呼び出しを対象とする `resolve` で指定できる handler の集合です。式形式・文形式とも、型引数と制約を適用した宣言を参照します。関数本体に failure の発生経路がなくても宣言した handler を使えます。引数や本体だけにある failure は handler の資格を与えません。`force(t)` では `t` の sigtype に宣言された潜在 failure を参照します。
 
-第1段階では、たとえば空の failure 宣言を持つ関数から `div(x, 0.0)` を返す定義もコンパイルできます。実行時には未宣言 failure が関数境界で `FailureContractViolation` になる場合があります。引数評価で値が欠けた場合も、外側の handler に到達する前に `MissingValueError` で停止し得ます。関数間の failure 伝播と引数評価の回復は次段階の課題です。
+評価結果は正常値（Unit を含む）または原因イベントを持つ failure です。たとえば空の failure 宣言を持つ関数から `div(x, 0.0)` を返すと、ゼロ除算のイベントが同じ ID のまま呼び出し元に届きます。引数は左から右に評価し、最初の failure で以降の引数と呼び出し先を省略します。`resolve process(div(1.0, 0.0))` では、process の宣言が許可していれば、その引数を評価した際の DivideByZero を回復できます。
 
 値が必要な場所では、式形式の handler が対象式と互換な代替値を返します。
 
@@ -764,7 +764,9 @@ resolve add<Int>(9007199254740991, 1) {
 
 対象式が正常値または Unit を生成すれば handler は実行されません。値が欠けた場合は直接の原因イベント ID に対して handler を選びます。文の handler が最後まで実行されると元イベントは resolved として履歴に残ります。handler 内で発生した別イベントは独立に記録されます。値の回復記録は式形式が代替値を生成した場合に作成します。
 
-初期化・再代入・引数・関数の return が値を必要とするとき、未回復の NoValue は MissingValueError で実行を停止させます。失敗した初期化は binding を作らず、再代入では旧値を保持します。引数は左から右に評価し、最初の値欠如で停止します。公開 API の `result.missing_value_error` は原因イベント ID と原因・利用位置を保持します。独立した式文は failure を記録して続行できます。旧構文 `resolve x { ... }` は構文エラーです。
+関数本体や handler は未回復の failure で中断し、後続の文や副作用を実行しません。handler 自身が失敗すると、新しいイベントの `caused_by` は元のイベントを指し、その handler の外へ新しい failure が伝播します。
+
+トップレベルでは当面、独立した式文・resolve 文の failure を記録して次の文へ進みます。初期化・再代入が未回復の failure で終わると、その書き込みで停止し、公開 API の `result.missing_value_error` に原因イベント ID と利用位置を記録します。失敗した初期化は binding を作らず、再代入では旧値を保持します。
 
 ## 属性構文の廃止
 
@@ -948,7 +950,9 @@ Addableの操作能力とTypeGroup所属は独立し、登録によってbuiltin
 集合名自体は FailureId ではなく、resolve の handler 名には使用できません。対象関数の
 具体化済み宣言に含まれる個別の FailureId を指定してください。集合演算は未導入です。`@attr.handled` は上記 Phase 1 で廃止しました。
 
-## runtime failure 契約検証（Phase 7）
+## 旧 runtime failure 契約検証（Phase 7）
+
+以下は Result 伝播導入前の仕様です。現在の実行規則は「failure と resolve」を参照してください。
 
 宣言済みfailureは引き続きイベントとして保持し、statement単位で継続できます。unresolvedであること自体は契約違反ではなく、root programは未処理イベントを保持できます。
 
@@ -987,7 +991,7 @@ if result.contract_violation is not None:
 
 RuntimeContextは実行中の状態、ExecutionResultは終了時点のsnapshotです。履歴と未完遂記録は不変レコードのtuple、frame対応表はコピーした読み取り専用mapping、違反情報は例外から切り離したfrozen dataclassです。環境対応表もコピーして読み取り専用にします。Cell は frozen binding record ですが、binding や Ginger 値の payload は deep copy / deep freeze しません。
 
-unresolvedだけなら正常に完走して結果を返します。契約違反はGingerプログラムを即停止しますが、公開APIは停止時点の結果を返します。ユーザー関数境界の違反では原因eventを履歴に残し、builtin未宣言failureではeventを作りません。違反で伝播が止まったeventはroot pendingに未到達でも `unresolved_events` に含まれます。正常完走時もraw pendingにはresolved参照が残り得るため、現在の未解決状態はevent.statusで判定します。
+unresolvedだけなら正常に完走して結果を返します。契約違反はGingerプログラムを即停止しますが、公開APIは停止時点の結果を返します。未宣言の builtin failure も履歴に1件登録され、各フレームから同じイベントを参照します。正常完走時もraw pendingにはresolved参照が残り得るため、現在の未解決状態はevent.statusで判定します。
 
 Python内部例外、parse/typecheckエラーは結果へ隠さず従来の例外として送出します。内部 `_eval_program_with_context` は評価・テスト用の例外経路を維持します。コンパイル診断はruntime結果へ統合しません。
 

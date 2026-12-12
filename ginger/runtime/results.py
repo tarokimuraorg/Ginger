@@ -48,6 +48,8 @@ class EvalResult:
         if not isinstance(self.value_result, (Value, NoValue)):
             raise TypeError("value_result must be Value or NoValue")
         object.__setattr__(self, "related_event_ids", tuple(self.related_event_ids))
+        if isinstance(self.value_result, NoValue) and self.cause_event_id is None:
+            raise ValueError("a failure result requires a cause event")
         if self.flow_id is not None and not isinstance(self.value_result, NoValue):
             raise ValueError("successful results cannot carry a missing-value flow")
         if self.cause_event_id is not None:

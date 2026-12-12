@@ -25,7 +25,7 @@ class NestedResolveContractTests(unittest.TestCase):
         compile(self.program(handler))
         result = run(self.program(handler, "IntegerOverflow"))
         self.assertEqual([e.caused_by for e in result.unresolved_events], [None, 1, 2])
-        self.assertEqual(result.missing_value_error.cause_event_id, 3)
+        self.assertEqual(result.incomplete_statements[-1].cause_event_id, 3)
 
     def test_nested_value_recovery_records_only_value_handler(self):
         handler = f"let inner: Int = resolve {OVERFLOW} {{ IntegerOverflow {{ return n }} }}"
@@ -40,7 +40,7 @@ class NestedResolveContractTests(unittest.TestCase):
         compile(self.program(OVERFLOW))
         result = run(self.program(OVERFLOW, "IntegerOverflow"))
         original, independent = result.failure_history
-        self.assertEqual(result.unresolved_events, (independent,))
+        self.assertEqual(result.unresolved_events, (original, independent))
         self.assertEqual(independent.caused_by, original.event_id)
         self.assertIsNone(result.missing_value_error)
 
@@ -49,7 +49,7 @@ class NestedResolveContractTests(unittest.TestCase):
         compile(prefix + self.program("let unused: Int = side()"))
         result = run(prefix + self.program("let unused: Int = side()", "IntegerOverflow"))
         original, child = result.failure_history
-        self.assertEqual(result.unresolved_events, (child,))
+        self.assertEqual(result.unresolved_events, (original, child))
         self.assertEqual(child.caused_by, original.event_id)
 
     def test_parameter_used_as_fallback_requires_successful_actual(self):

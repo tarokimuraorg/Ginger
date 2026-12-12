@@ -188,7 +188,7 @@ func g() { f() }
                              "sig f() -> Float {}\nfunc f() { return raw(1.0,0.0) }\n"
                              "var x: Float = f()")
         result = eval_program(program)
-        self.assertIsNotNone(result.contract_violation)
+        self.assertEqual(result.failure_history[0].failure_id, FailureId.DivideByZero)
 
 
 class ExistingRegressionTests(unittest.TestCase):

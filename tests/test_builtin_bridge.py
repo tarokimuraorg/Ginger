@@ -13,7 +13,7 @@ from ginger.numeric import INT_MAX
 from internal_declarations import parse
 from ginger.runtime.builtin_bridge import invoke_builtin
 from ginger.runtime.context import RuntimeContext
-from ginger.runtime.failures import FailureContractViolation, FailureStatus, RaisedFailure
+from ginger.runtime.failures import FailureStatus, RaisedFailure
 from ginger.runtime.results import NoValue, Value
 
 
@@ -122,10 +122,11 @@ class BuiltinBridgeTests(unittest.TestCase):
         source = (f'sig alias(Int,Int) -> Int {{ builtin core.int.add }}\n'
                   'sig f() -> Int { failure { IntegerOverflow } }\n'
                   f'func f() {{ return alias({INT_MAX},1) }}\nvar x: Int = f()')
-        with self.assertRaises(FailureContractViolation) as raised:
+        with self.assertRaises(evaluator.MissingValueError):
             self.run_source(source)
-        self.assertEqual(raised.exception.failure_id, FailureId.IntegerOverflow)
-        self.assertEqual(self.context.failure_history, ())
+        event, = self.context.failure_history
+        self.assertEqual(event.failure_id, FailureId.IntegerOverflow)
+        self.assertEqual(self.context.unresolved_pending(1), (event.event_id,))
 
     def test_declared_custom_alias_records_failure(self):
         source = ('sig alias(Int,Int) -> Int { failure { IntegerOverflow } builtin core.int.add }\n'
@@ -160,12 +161,9 @@ class BuiltinBridgeTests(unittest.TestCase):
         error = RaisedFailure(FailureId.IOErr)
         fn = Mock(side_effect=error)
         with patch.dict(BUILTINS, {'core.int.print': fn}):
-            with self.assertRaises(FailureContractViolation) as raised:
-                self.run_source('print<Int>(1)')
-            self.assertEqual(raised.exception.failure_id, error.fid)
-            self.assertEqual(self.context.failure_history, ())
-            self.run_source('sig custom(Int) -> Unit { failure { IOErr } builtin core.int.print }\ncustom(1)')
-        self.assertEqual([e.failure_id for e in self.context.failure_history], [FailureId.IOErr])
+            self.run_source('print<Int>(1)')
+            self.run_source('sig custom(Int) -> Unit { failure { IOErr } builtin core.int.print } custom(1)')
+        self.assertEqual([e.failure_id for e in self.context.failure_history], [error.fid, error.fid])
 
     def test_user_functions_have_child_frame_without_duplicate_registration(self):
         self.run_source('sig f() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'

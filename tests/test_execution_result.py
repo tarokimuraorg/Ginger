@@ -75,10 +75,10 @@ class ExecutionResultTests(unittest.TestCase):
         self.assertEqual(stdout, '')
         self.assertEqual(result.environment['x'].value, 4)
         self.assertNotIn('y', result.environment)
-        self.assertEqual(result.failure_history, ())
-        self.assertEqual(result.incomplete_statements, ())
-        self.assertIsNone(result.contract_violation.event_id)
-        self.assertEqual(result.contract_violation.boundary_kind, 'builtin')
+        event, = result.failure_history
+        self.assertEqual(result.incomplete_statements[-1].cause_event_id, event.event_id)
+        self.assertIsNone(result.contract_violation)
+        self.assertEqual(event.origin, 'core.float.div')
 
     def test_function_violation_keeps_event_and_stopped_environment(self):
         original = evaluator.eval_user_func
@@ -92,9 +92,9 @@ class ExecutionResultTests(unittest.TestCase):
         self.assertEqual(stdout, '')
         self.assertEqual(result.environment['before'].value, 7)
         self.assertNotIn('x', result.environment)
-        self.assertEqual(result.contract_violation.event_id, result.failure_history[0].event_id)
+        self.assertEqual(result.missing_value_error.cause_event_id, result.failure_history[0].event_id)
         self.assertEqual(result.unresolved_events, result.failure_history)
-        self.assertEqual(result.contract_violation.violating_function_or_builtin, 'f')
+        self.assertEqual(result.call_frames[result.failure_history[0].call_id].function_name, 'f')
 
     def test_snapshot_independent_of_runtime(self):
         context = RuntimeContext()
@@ -176,7 +176,7 @@ class ExecutionResultTests(unittest.TestCase):
         cases = [('', 0, ''),
                  ('var x: Float = resolve div(1.0,0.0) { DivideByZero { return 2 } }', 0, ''),
                  ('div(1.0,0.0)\ndiv(2.0,0.0)\nprint<Int>(3)', 0, 'Unresolved failure: DivideByZero'),
-                 ('sig raw(Float,Float) -> Float { builtin core.float.div }\nprint<Float>(raw(1.0,0.0))\nprint<Int>(3)', 1, 'Failure contract violation')]
+                 ('sig raw(Float,Float) -> Float { builtin core.float.div }\nprint<Float>(raw(1.0,0.0))\nprint<Int>(3)', 0, 'Unresolved failure: DivideByZero')]
         for source, code, diagnostic in cases:
             with self.subTest(source=source):
                 out, err = io.StringIO(), io.StringIO()
@@ -186,8 +186,9 @@ class ExecutionResultTests(unittest.TestCase):
                 self.assertNotIn('Traceback', err.getvalue())
                 if 'Unresolved' in diagnostic:
                     self.assertEqual(out.getvalue(), '3\n')
-                    self.assertEqual(err.getvalue().count('Unresolved failure:'), 2)
-                    self.assertIn('event: #2', err.getvalue())
+                    count = 1 if 'raw(' in source else 2
+                    self.assertEqual(err.getvalue().count('Unresolved failure:'), count)
+                    self.assertIn(f'event: #{count}', err.getvalue())
                 elif code:
                     self.assertEqual(out.getvalue(), '')
                 else:

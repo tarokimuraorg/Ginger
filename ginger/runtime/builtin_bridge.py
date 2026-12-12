@@ -1,4 +1,4 @@
-"""Builtin-only event boundary; declared failures return NoValue."""
+"""Builtin-only event boundary; RaisedFailure registers one event and returns its cause."""
 
 from typing import Any
 
@@ -27,6 +27,9 @@ def invoke_builtin(implementation: str, args: list[Any], contract: FailureSet,
                    source_pos: int | None = None) -> EvalResult:
     """Invoke prepared values and register failures from this invocation only.
 
+    The contract argument is retained for existing bridge callers. A known
+    failure ID can propagate through any signature.
+
     Supplying concrete parameter_types selects the formal extension boundary.
     The evaluator has already validated every argument; omitted metadata keeps
     the low-level bridge's raw representation for internal callers. Standard
@@ -47,12 +50,6 @@ def invoke_builtin(implementation: str, args: list[Any], contract: FailureSet,
     try:
         value = call_builtin(implementation, *args)
     except RaisedFailure as failure:
-        if failure.fid not in contract:
-            context.fail_contract(
-                failure_id=failure.fid, origin=implementation,
-                violating_call_id=call_id,
-                violating_function_or_builtin=implementation,
-                declared_contract=contract, boundary_kind="builtin")
         event = context.register_failure(
             failure.fid, origin=implementation, call_id=call_id, source_pos=source_pos)
         return EvalResult(NoValue(), (event.event_id,), event.event_id)

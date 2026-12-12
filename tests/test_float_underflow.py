@@ -127,12 +127,8 @@ class FloatUnderflowTests(unittest.TestCase):
         for declared in ['', 'failure { FloatUnderflow }']:
             result, _, _ = self.execute('sig alias(Float,Float) -> Float { '+ declared +
                 ' builtin core.float.mul }\nvar x: Float = alias(5e-324,0.5)')
-            if declared:
-                self.assertIsNone(result.contract_violation)
-                self.assertEqual(result.failure_history[0].failure_id, FailureId.FloatUnderflow)
-            else:
-                self.assertEqual(result.contract_violation.failure_id, FailureId.FloatUnderflow)
-                self.assertEqual(result.failure_history, ())
+            self.assertIsNone(result.contract_violation)
+            self.assertEqual(result.failure_history[0].failure_id, FailureId.FloatUnderflow)
 
     def test_repeated_force_records_distinct_underflows(self):
         result, _, out = self.execute(

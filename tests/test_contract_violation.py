@@ -7,7 +7,7 @@ import ginger.eval as evaluator
 from ginger.builtin import BUILTINS
 from ginger.core.failure_spec import EMPTY_FAILURES, FailureId
 from ginger.runtime.context import RuntimeContext
-from ginger.runtime.failures import FailureContractViolation, FailureStatus, RaisedFailure
+from ginger.runtime.failures import FailureStatus, RaisedFailure
 from test_failure_contract import checked
 
 
@@ -27,15 +27,15 @@ class ContractViolationTests(unittest.TestCase):
                 def stale(name, args, syms, env, resolved):
                     syms.sig_failures[name] = EMPTY_FAILURES
                     return original(name, args, syms, env, resolved)
-                with patch('ginger.eval.eval_user_func', side_effect=stale), self.assertRaises(FailureContractViolation) as caught:
+                with patch('ginger.eval.eval_user_func', side_effect=stale), self.assertRaises(evaluator.MissingValueError) as caught:
                     self.execute(f'sig f() -> {typ} {{ failure {{ DivideByZero, FloatOverflow, FloatUnderflow }} }}\n'
                                  f'func f() {{ {body} }}\nlet result: {typ} = f()\nprint<Int>(99)', context)
                 v = caught.exception
-                self.assertEqual((v.event_id, v.violating_call_id, v.violating_function_or_builtin), (1, 2, 'f'))
-                self.assertEqual(v.declared_contract, EMPTY_FAILURES)
-                self.assertIs(context.last_contract_violation, v)
+                self.assertEqual(v.cause_event_id, 1)
+                self.assertEqual(context.get_call(2).declared_failure_contract, EMPTY_FAILURES)
+                self.assertIsNone(context.last_contract_violation)
                 self.assertEqual(context.failure_history[0].status, FailureStatus.UNRESOLVED)
-                self.assertEqual(context.unresolved_pending(1), ())
+                self.assertEqual(context.unresolved_pending(1), (1,))
                 self.assertIsNone(context.current_call_id)
 
     def test_nested_contracts_checked_at_each_responsible_function(self):
@@ -51,14 +51,9 @@ class ContractViolationTests(unittest.TestCase):
                         syms.sig_failures[name] = EMPTY_FAILURES
                     return original(name, args, syms, env, resolved)
                 with patch('ginger.eval.eval_user_func', side_effect=stale):
-                    if missing:
-                        with self.assertRaises(FailureContractViolation) as caught:
-                            self.execute(source, context)
-                        self.assertEqual(caught.exception.violating_function_or_builtin, missing)
-                    else:
-                        with self.assertRaises(evaluator.MissingValueError):
-                            self.execute(source, context)
-                        self.assertTrue(all(context.unresolved_pending(i) == (1,) for i in (1, 2, 3)))
+                    with self.assertRaises(evaluator.MissingValueError):
+                        self.execute(source, context)
+                    self.assertTrue(all(context.unresolved_pending(i) == (1,) for i in (1, 2, 3)))
                 self.assertEqual(len(context.failure_history), 1)
                 self.assertEqual(context.failure_history[0].call_id, 3)
                 self.assertIsNone(context.current_call_id)
@@ -69,24 +64,18 @@ class ContractViolationTests(unittest.TestCase):
             with context.call('f') as child:
                 event = context.register_failure(FailureId.IOErr, origin='custom', call_id=child.call_id)
                 context.resolve(event.event_id)
-                context.validate_function_exit(child.call_id)
             self.assertEqual(context.unresolved_pending(root.call_id), ())
         self.assertEqual(context.failure_history[0].status, FailureStatus.RESOLVED)
 
     def test_builtin_violation_diagnostic_and_no_incomplete_or_event(self):
         context = RuntimeContext()
         printer = Mock(side_effect=RaisedFailure(FailureId.IOErr))
-        with patch.dict(BUILTINS, {'core.int.print': printer}), self.assertRaises(FailureContractViolation) as caught:
-            self.execute('print<Int>(1)\nprint<Int>(3)', context)
-        v = caught.exception
-        self.assertEqual((v.failure_id, v.origin, v.violating_call_id, v.event_id),
-                         (FailureId.IOErr, 'core.int.print', 1, None))
-        for text in ('Failure contract violation', 'IOErr', 'builtin core.int.print', 'declared failures: {}'):
-            self.assertIn(text, str(v))
-        self.assertEqual(context.failure_history, ())
-        self.assertEqual(context.incomplete_statements, ())
+        with patch.dict(BUILTINS, {'core.int.print': printer}):
+            self.execute('print<Int>(1) print<Int>(3)', context)
+        self.assertEqual([e.origin for e in context.failure_history], ['core.int.print'] * 2)
+        self.assertEqual([s.cause_event_id for s in context.incomplete_statements], [1, 2])
         self.assertIsNone(context.current_call_id)
-        printer.assert_called_once_with(1)
+        self.assertEqual(printer.call_count, 2)
 
     def test_declared_root_failure_continues(self):
         context = RuntimeContext()

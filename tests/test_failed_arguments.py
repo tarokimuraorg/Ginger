@@ -25,7 +25,7 @@ class FailedArgumentTests(unittest.TestCase):
         result, out = self.execute(source)
         self.assertEqual(out, expected_output)
         event, = result.failure_history
-        self.assertEqual(result.missing_value_error.cause_event_id, event.event_id)
+        self.assertEqual(result.incomplete_statements[-1].cause_event_id, event.event_id)
         self.assertEqual(event.status, FailureStatus.UNRESOLVED)
         return result
 
@@ -34,7 +34,7 @@ class FailedArgumentTests(unittest.TestCase):
         result, out = self.execute(prefix + 'print<Float>(combine(mark(1),mark(2),mark(3))) print<Int>(4)')
         self.assertEqual(out, '1\n2\n3\n99\n1.0\n4\n')
         self.assertFalse(result.failure_history)
-        self.assert_stops(prefix + 'print<Float>(combine(mark(1),div(1.0,0.0),mark(3))) print<Int>(4)', '1\n')
+        self.assert_stops(prefix + 'print<Float>(combine(mark(1),div(1.0,0.0),mark(3))) print<Int>(4)', '1\n4\n')
 
     def test_multiple_fallible_arguments_stop_before_generic_call(self):
         source = ('sig first<T>(T,T,T) -> T {} func first(a: T,b: T,c: T) { return a } '

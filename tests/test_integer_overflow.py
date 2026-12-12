@@ -110,7 +110,7 @@ class IntegerOverflowTests(unittest.TestCase):
         self.assertEqual([d.message for d in diags], ['unhandled failures: IntegerOverflow'])
         self.assertEqual(output(program), '7\n')
         result = eval_program(checked(risky + f'print<Int>(f({INT_MAX}))')[0])
-        self.assertEqual(result.missing_value_error.cause_event_id, 1)
+        self.assertEqual(result.incomplete_statements[-1].cause_event_id, 1)
         self.assertEqual(len(result.unresolved_events), 1)
 
     def test_float_runtime_effect_and_resolve_eligibility(self):
@@ -222,7 +222,7 @@ class IntegerOverflowTests(unittest.TestCase):
         program, diags = checked(source)
         self.assertEqual(diags.items, [])
         result = eval_program(program)
-        self.assertEqual(result.contract_violation.failure_id, FailureId.IntegerOverflow)
+        self.assertEqual(result.failure_history[0].failure_id, FailureId.IntegerOverflow)
 
     def test_return_infers_from_arguments_only(self):
         for typ, arg in [('Int', '1'), ('Float', '1.0')]:

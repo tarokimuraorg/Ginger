@@ -279,12 +279,8 @@ class FloatFiniteTests(unittest.TestCase):
                 result, _, _ = self.execute(
                     f'sig alias(Float,Float) -> Float {{ {declaration} builtin core.float.{operation} }}\n'
                     f'var x: Float = alias({literal(a)},{literal(b)})')
-                if declaration:
-                    self.assertIsNone(result.contract_violation)
-                    self.assertEqual(result.failure_history[0].failure_id, FailureId.FloatOverflow)
-                else:
-                    self.assertEqual(result.contract_violation.failure_id, FailureId.FloatOverflow)
-                    self.assertEqual(result.failure_history, ())
+                self.assertIsNone(result.contract_violation)
+                self.assertEqual(result.failure_history[0].failure_id, FailureId.FloatOverflow)
 
     def test_nested_generic_thunk_overflow_keeps_concrete_frame_contracts(self):
         source = (

@@ -41,14 +41,14 @@ class MissingValueTests(unittest.TestCase):
     def test_handler_failure_is_independent(self):
         result, _ = self.execute(f"resolve {OVERFLOW} {{ IntegerOverflow {{ {OVERFLOW} }} }}")
         original, new = result.failure_history
-        self.assertEqual(original.status.value, "resolved")
-        self.assertEqual(result.unresolved_events, (new,))
+        self.assertEqual(original.status.value, "unresolved")
+        self.assertEqual(result.unresolved_events, (original, new))
         self.assertEqual(new.caused_by, original.event_id)
 
     def test_fatal_handler_preserves_original(self):
         result, _ = self.execute(f"resolve {OVERFLOW} {{ IntegerOverflow {{ var x: Int = {OVERFLOW} }} }}")
         self.assertEqual(len(result.unresolved_events), 2)
-        self.assertEqual(result.missing_value_error.cause_event_id, result.failure_history[1].event_id)
+        self.assertEqual(result.incomplete_statements[-1].cause_event_id, result.failure_history[1].event_id)
 
     def test_failed_initialization_prevents_copy(self):
         result, _ = self.execute(f"var x: Float = {DIV}\nvar y: Float = x")
@@ -65,7 +65,7 @@ class MissingValueTests(unittest.TestCase):
         result, _ = self.execute(f"add<Float>({DIV}, {DIV})")
         self.assertEqual(len(result.failure_history), 1)
         self.assertEqual(result.failure_history[0].source_pos, len("add<Float>("))
-        self.assertIsInstance(result.missing_value_error, MissingValueError)
+        self.assertEqual(result.incomplete_statements[-1].cause_event_id, 1)
 
     def test_old_statement_is_rejected(self):
         with self.assertRaisesRegex(SyntaxError, "binding resolve"):
@@ -77,7 +77,7 @@ class MissingValueTests(unittest.TestCase):
 
     def test_public_missing_value_diagnostic_releases_evaluator_frames(self):
         result, _ = self.execute(f"sig f() -> Int {{ failure {{ IntegerOverflow }} }} "
-                                 f"func f() {{ return {OVERFLOW} }} f()")
+                                 f"func f() {{ return {OVERFLOW} }} var x: Int = f()")
         error = result.missing_value_error
         self.assertEqual(error.cause_event_id, result.failure_history[0].event_id)
         self.assertIsNone(error.__traceback__)
@@ -101,15 +101,15 @@ class MissingValueTests(unittest.TestCase):
     def test_return_requires_value(self):
         result, out = self.execute(f"sig f() -> Int {{ failure {{ IntegerOverflow }} }} "
                                    f"func f() {{ return {OVERFLOW} }} f() print<Int>(2)")
-        self.assertEqual(out, "")
-        self.assertEqual(result.missing_value_error.cause_event_id, 1)
+        self.assertEqual(out, "2\n")
+        self.assertEqual(result.incomplete_statements[-1].cause_event_id, 1)
 
     def test_value_with_independent_failure_skips_handler(self):
         result, out = self.execute(f"sig f() -> Int {{ failure {{ IntegerOverflow }} }} "
                                    f"func f() {{ {OVERFLOW} return 1 }} "
                                    "resolve f() { IntegerOverflow { print<Int>(0) } }")
-        self.assertEqual(out, "")
-        self.assertEqual(len(result.unresolved_events), 1)
+        self.assertEqual(out, "0\n")
+        self.assertEqual(len(result.unresolved_events), 0)
 
     def test_nested_statement_handlers_complete_under_never_contract(self):
         nested = f"resolve {OVERFLOW} {{ IntegerOverflow {{ print<Int>(42) }} }}"

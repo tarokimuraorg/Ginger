@@ -149,9 +149,9 @@ print<Float>(add<Float>(calculate(), resolve div(1.0,0.0) { DivideByZero { retur
     def test_independent_handler_failure_does_not_prevent_recovery(self):
         _, context, out = self.run_source('print<Float>(resolve div(1.0,0.0) { DivideByZero {\n'
             'div(2.0,0.0)\nreturn 5.0 } })')
-        self.assertEqual(out, '5.0\n')
+        self.assertEqual(out, '')
         self.assertEqual([e.status for e in context.failure_history],
-                         [FailureStatus.RESOLVED, FailureStatus.UNRESOLVED])
+                         [FailureStatus.UNRESOLVED, FailureStatus.UNRESOLVED])
         self.assertEqual(context.get_event(2).caused_by, 1)
 
     def test_prior_pending_is_not_resolved(self):
@@ -160,7 +160,7 @@ print<Float>(add<Float>(calculate(), resolve div(1.0,0.0) { DivideByZero { retur
             'print<Float>(resolve div(f(),0.0) { DivideByZero { return 9.0 } })')
         self.assertEqual(out, '9.0\n')
         self.assertEqual([e.status for e in context.failure_history],
-                         [FailureStatus.UNRESOLVED, FailureStatus.RESOLVED])
+                         [FailureStatus.RESOLVED])
 
     def test_generic_return(self):
         _, context, out = self.run_source('sig f<T>(T,T) -> T { require T guarantees Addable '

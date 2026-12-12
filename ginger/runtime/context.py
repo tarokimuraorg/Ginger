@@ -386,23 +386,6 @@ class RuntimeContext:
         self.last_contract_violation = violation
         raise violation
 
-    def validate_function_exit(self, call_id: int) -> None:
-        """Validate this frame's unresolved references against its declared contract.
-
-        The evaluator calls this after normal body completion or ReturnSignal,
-        not when a fatal exception interrupts the body.
-        """
-        frame = self.get_call(call_id)
-        for event_id in self.unresolved_pending(call_id):
-            event = self.get_event(event_id)
-            if event.failure_id not in frame.declared_failure_contract:
-                self.fail_contract(
-                    failure_id=event.failure_id, origin=event.origin,
-                    violating_call_id=call_id,
-                    violating_function_or_builtin=frame.function_name,
-                    declared_contract=frame.declared_failure_contract,
-                    boundary_kind="function", event_id=event_id)
-
     def resolve(self, event_id: int) -> FailureEvent:
         event = self.get_event(event_id)
         # The enclosing handler owns the final decision for its event.

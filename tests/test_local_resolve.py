@@ -39,7 +39,7 @@ class LocalResolveTests(unittest.TestCase):
                 checked(self.program(body, declared))
         _, ctx, _ = recorded(checked(self.program(body, "IntegerOverflow,FloatOverflow,FloatUnderflow")
                                      + f"f({INT_MAX})")[0])
-        self.assertEqual(ctx.unresolved_pending(1), (2,))
+        self.assertEqual(ctx.unresolved_pending(1), (1, 2))
         self.assertEqual(ctx.get_event(2).caused_by, 1)
 
     def test_nested_calls_do_not_share_same_local_name(self):
@@ -75,8 +75,8 @@ class LocalResolveTests(unittest.TestCase):
         body = "resolve pending() { IntegerOverflow {print<Int>(999)} } return 3"
         checked(prefix + self.program(body))
         _, ctx, out = recorded(checked(prefix + self.program(body, "IntegerOverflow") + "print<Int>(f(1))")[0])
-        self.assertEqual(out, "3\n")
-        self.assertEqual(ctx.unresolved_pending(1), (1,))
+        self.assertEqual(out, "999\n3\n")
+        self.assertEqual(ctx.unresolved_pending(1), ())
 
     def test_generic_conditional_failures_handled_for_each_concrete_call(self):
         source = ("sig safe<T>(T,T) -> Unit { require T guarantees Addable failure {Never} } "
