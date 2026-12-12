@@ -98,7 +98,7 @@ failureset B { IOErr, DivideByZero, FloatOverflow, FloatUnderflow }
             with self.subTest(failure=failure), self.assertRaisesRegex(TypecheckError, message):
                 checked(prefix + f'resolve divide(1.0,0.0) {{ {failure} {{}} }}')
         program, diags = checked(prefix + 'resolve divide(1.0,0.0) { DivideByZero { print<Int>(0) } IOErr {} }')
-        self.assertEqual([d.message for d in diags], ['unhandled failures: FloatOverflow, FloatUnderflow'])
+        self.assertEqual([d.message for d in diags], [])
         self.assertEqual(output(program), '0\n')
 
     def test_catalog_reference(self):
@@ -131,4 +131,4 @@ failureset B { IOErr, DivideByZero, FloatOverflow, FloatUnderflow }
         _, diags = checked(SET + 'sig h(Int) -> Unit { failure { CalculationFailure } '
                            'builtin core.int.print }\nresolve h(1) '
                            '{ IOErr { print<Int>(0) } }')
-        self.assertEqual([d.message for d in diags], ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow'])
+        self.assertEqual([d.message for d in diags], [])

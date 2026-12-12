@@ -12,7 +12,7 @@ from ginger.lower import lower_program
 from internal_declarations import parse
 from ginger.symbols_builder import build_symbols, normalize_types, _same_type
 from ginger.type_identity import type_identity_key
-from ginger.typecheck import collect_type_evidence, effect_expr, typecheck_program
+from ginger.typecheck import collect_type_evidence, declared_call_contract, typecheck_program
 
 
 CAPABILITY = '''guarantee Tagged { op(self: Self) -> Self }
@@ -246,7 +246,7 @@ class ParameterizedTypeIdentityTests(unittest.TestCase):
                               ('Box<Float>', EMPTY_FAILURES), ('Box<MissingType>', EMPTY_FAILURES)]:
             with self.subTest(typ=typ):
                 program, symbols, bindings = annotated(prefix + use(typ, 'keep'))
-                self.assertEqual(effect_expr(program.items[-1].expr, bindings, symbols), expected)
+                self.assertEqual(declared_call_contract(program.items[-1].expr, bindings, symbols).potential_failures(), expected)
                 result = eval_program(program)
                 frame, = [f for f in result.call_frames.values() if f.function_name == 'keep']
                 self.assertEqual(frame.declared_failure_contract, expected)

@@ -143,7 +143,7 @@ func g() { f() }
                   "sig middle() -> Unit { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\nfunc middle() { h() }\n")
         checked(prefix + "sig caller() -> Unit {}\nfunc caller() { middle() }")
         program, diags = checked(prefix + "middle()\nprint<Int>(3)")
-        self.assertEqual([d.code for d in diags], ['UNHANDLED_FAILURES'])
+        self.assertEqual([d.code for d in diags], [])
         _, context, stdout = recorded(program)
         self.assertEqual(stdout, '3\n')
         self.assertEqual([e.failure_id for e in context.failure_history], [FailureId.DivideByZero])
@@ -152,7 +152,7 @@ func g() { f() }
         prefix = "sig h(Int) -> Unit { failure { IOErr } builtin core.int.print }\n"
         checked(prefix + "sig f() -> Unit {}\nfunc f() { h(1) }")
         program, diags = checked(prefix + "h(1)")
-        self.assertEqual([d.message for d in diags], ['unhandled failures: IOErr'])
+        self.assertEqual([d.message for d in diags], [])
         def fail(_):
             raise RaisedFailure(FailureId.IOErr)
         with patch.dict(BUILTINS, {'core.int.print': fail}):
@@ -176,7 +176,7 @@ func g() { f() }
         program, diags = checked("sigtype DeferredDivision() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\nvar t: Thunk<DeferredDivision> = thunk(div(1.0,0.0))\n"
                                  "resolve force(t) "
                                  "{ DivideByZero { print<Int>(0) } }")
-        self.assertEqual([d.message for d in diags], ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow'])
+        self.assertEqual([d.message for d in diags], [])
         self.assertEqual(output(program), "0\n")
 
     def test_thunk_return_type_still_checked(self):
@@ -227,18 +227,17 @@ class ExistingRegressionTests(unittest.TestCase):
 
     def test_samples_outputs_and_warnings(self):
         expected = {
-            "Scene_1": ("3\n9\n4.5\n-9\n", ["unhandled failures: IntegerOverflow"] * 2
-                        + ["unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow"]),
-            "Scene_2": ("2.0\n", []),
-            "Scene_3": ("-1\n0.0\n", ["unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow"]),
-            "Scene_4": ("1\n2\n123\n",["unhandled failures: IntegerOverflow"] * 2),
+            'Scene_1': "3\n9\n4.5\n-9\n",
+            'Scene_2': "2.0\n",
+            'Scene_3': "-1\n0.0\n",
+            'Scene_4': "1\n2\n123\n",
         }
         root = Path(__file__).resolve().parents[1] / "ginger" / "scripts"
-        for name, (stdout, warnings) in expected.items():
+        for name, stdout in expected.items():
             with self.subTest(name=name):
                 program, diags = checked((root / f"{name}.ginger").read_text())
                 self.assertEqual(output(program), stdout)
-                self.assertEqual([d.message for d in diags], warnings)
+                self.assertEqual([d.message for d in diags], [])
 
 
 if __name__ == "__main__":

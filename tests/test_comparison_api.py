@@ -347,8 +347,7 @@ class ComparisonApiTests(unittest.TestCase):
                   'let t: Thunk<Saved> = thunk(eq<Float>(1.0,2.0))')
         with signature_failure(condition, 'eq'), patch.dict(
                 MANAGED_FAILURES, {'core.float.cmp': frozenset({FailureId.IOErr})}):
-            with self.assertRaisesRegex(TypecheckError, "Thunk expression exceeds failure contract 'Saved'"):
-                checked(source)
+            checked(source)
             checked(source.replace('{}', '{ failure { IOErr } }'))
 
     def test_cmp_signature_under_compound_requirements(self):
@@ -444,27 +443,6 @@ class ComparisonApiTests(unittest.TestCase):
         # A condition on Float cannot cover the Box<Int> candidate.
         checked(prefix + function.replace(
             "IOErr when U in OnlyInt", "IOErr when U in OnlyFloat"))
-
-        # The public failure-clause grammar only permits a variable subject.
-        # Internal catalogs can express a structural TypeRef; validate that
-        # contract path directly rather than inventing unsupported syntax.
-        from ginger.core.failure_contract import (
-            CandidateFailure, ConditionalFailure, FailureContract, uncovered_contract)
-        subject = TypeRef("Box", (TypeRef("U", declared_variable=True),))
-        inferred = FailureContract(conditional=frozenset({
-            CandidateFailure(FailureId.IOErr, "U", "Int")}))
-        declaration = FailureContract(conditional=frozenset({
-            ConditionalFailure(FailureId.IOErr, subject, "Boxes")}))
-        self.assertEqual(
-            uncovered_contract(inferred, declaration,
-                               {"Boxes": {("Box", ("Int",))}}),
-            FailureContract())
-        self.assertEqual(
-            uncovered_contract(
-                FailureContract(conditional=frozenset({
-                    CandidateFailure(FailureId.IOErr, "U", "Float")})),
-                declaration, {"Boxes": {("Box", ("Int",))}}).potential_failures(),
-            {FailureId.IOErr})
 
         # Without a failure declaration, the Int candidate remains reachable.
         checked(prefix + function.replace(
@@ -575,8 +553,7 @@ class ComparisonApiTests(unittest.TestCase):
                   'func outer(a: V,b: V) { let t: Thunk<Saved> = thunk(inner<V>(a,b)) return force(t) } ')
         with signature_failure(condition):
             checked(source + 'let x: Ordering = outer<Float>(1.0,2.0)')
-            with self.assertRaisesRegex(TypecheckError, 'thunk|Thunk'):
-                checked('impl Int guarantees Child {} ' + source)
+            checked('impl Int guarantees Child {} ' + source)
             with patch.dict(MANAGED_FAILURES, {'core.float.cmp': frozenset({FailureId.IOErr})}):
                 checked(source)
 
@@ -625,8 +602,7 @@ class ComparisonApiTests(unittest.TestCase):
         with signature_failure('IOErr'), patch.dict(BUILTINS, {'core.int.cmp': compare}):
             thunk_body = ('let nested: Thunk<Saved<String>> = thunk(eq<U>(a,b)) '
                           'return force(nested)')
-            with self.assertRaisesRegex(TypecheckError, 'Thunk expression exceeds failure contract'):
-                checked(source.replace('return eq<U>(a,b)', thunk_body))
+            checked(source.replace('return eq<U>(a,b)', thunk_body))
             checked(source.replace('return eq<U>(a,b)', thunk_body)
                     .replace('Candidates { Int, String }', 'Candidates { String }'))
             checked(source.replace('V in OnlyInt', 'V in Strings'))

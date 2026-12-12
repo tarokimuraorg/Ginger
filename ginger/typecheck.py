@@ -5,12 +5,11 @@ from .errors import TypecheckError
 from .type_identity import bind_type, type_identity_key
 from .string_value import STRING_MAX_LENGTH
 from .numeric import float_value_error, can_widen, INT_MIN, INT_MAX, INT64_MIN, INT64_MAX
-from .builtin import builtin_failure_contract
 from .symbols_builder import (build_symbols, thunk_result, normalize_types, ResolvedCall,
-                              _same_type, signature_contract, cmp_signature_contract, guarantee_satisfies, guarantee_method)
-from ginger.core.failure_spec import FailureId, FailureSet, EMPTY_FAILURES
+                              _same_type, signature_contract, guarantee_satisfies, guarantee_method)
+from ginger.core.failure_spec import FailureId, EMPTY_FAILURES
 from ginger.core.failure_contract import (
-    CandidateFailure, FailureContract, contains_variable, substitute_contract, union_contracts, uncovered_contract,
+    CandidateFailure, FailureContract, contains_variable, substitute_contract,
 )
 from .diagnostics import Diagnostics
 
@@ -39,7 +38,6 @@ from .ast import (
 class Binding:
     ty: TypeRef
     mutable: bool   # let=False, var=True
-    latest_write_failures: FailureSet = EMPTY_FAILURES
 
 def same_type(a: TypeRef, b: TypeRef) -> bool:
     return _same_type(a, b)
@@ -48,34 +46,8 @@ def compatible(actual, declared):
     return same_type(actual, declared) or can_widen(actual, declared)
 
 
-def effect_expr(expr: Expr, env: Dict[str, Binding], syms) -> FailureSet:
-    # Concrete call sites retain the existing FailureSet interface. A generic
-    # expression's conservative projection is useful for latent upper bounds.
-    return symbolic_effect_expr(expr, env, syms).potential_failures()
-
-
 def latent_contract(typ: TypeRef) -> FailureContract:
     return FailureContract(typ.latent_failures or EMPTY_FAILURES, typ.latent_conditions)
-
-
-def symbolic_effect_expr(expr: Expr, env: Dict[str, Binding], syms) -> FailureContract:
-    if isinstance(expr, (IntLit, Int64Lit, FloatLit, StringLit, IdentExpr)):
-        return FailureContract()
-    if isinstance(expr, ResolveExpr):
-        return union_contracts(symbolic_effect_expr(expr.expr, env, syms), *(
-            analyze_local_statements(h.body.stmts, env.copy(), syms,
-                                     preserve_occurrences=True) for h in expr.handlers))
-    if isinstance(expr, CallExpr):
-        return symbolic_effect_call(expr, env, syms)
-
-
-def satisfies_effect_requirements(typ, requirements, syms):
-    for req in requirements:
-        if isinstance(req, RequireIn) and typ not in syms.typegroups[req.group_name]:
-            return False
-        if isinstance(req, RequireGuarantees) and req.guarantee_name not in syms.type_guarantees.get(typ, ()):
-            return False
-    return True
 
 
 class _UnresolvedOpaqueMember(Exception):
@@ -232,70 +204,6 @@ def declared_call_contract(call, env, syms):
     return reachable_signature_contract(callee_eff, resolved.caller_requirements, syms)
 
 
-def symbolic_effect_call(call: CallExpr, env: Dict[str, Binding], syms) -> FailureContract:
-
-    if call.callee not in syms.sigs:
-        raise TypecheckError(f"call to undeclared function '{call.callee}'")
-    
-    sig = syms.sigs[call.callee]
-    if call.callee == "thunk":
-        return FailureContract()
-    if call.callee == "force":
-        arg = call.args[0].expr
-        contract = declared_call_contract(call, env, syms)
-        return union_contracts(symbolic_effect_expr(arg, env, syms), contract)
-
-    if len(call.args) != len(sig.params):
-        raise TypecheckError(
-            f"argument count mismatch in call to {sig.name}: expected {len(sig.params)}, got {len(call.args)}"
-            )
-    
-    # 引数側のeffect
-    arg_effects: list[FailureContract] = []
-
-    for a in call.args:
-        # pos only
-        arg_effects.append(symbolic_effect_expr(a.expr, env, syms))
-
-    callee_eff = declared_call_contract(call, env, syms)
-    resolved = syms.resolved_calls[id(call)]
-    if call.callee not in syms.funcs:
-        implementation_effect = builtin_failure_contract(
-            EMPTY_FAILURES, resolved.implementation, direct_builtin=sig.builtin is not None)
-        if resolved.deferred_guarantee is not None:
-            # Inherited methods dispatch through their declaring guarantee.
-            # Collect effects from that same implementation set, not the
-            # child's name, or generic callers can silently lose failures.
-            owner = guarantee_method(
-                syms.guarantees, resolved.deferred_guarantee, resolved.deferred_method
-            )
-            if owner is None:
-                raise TypecheckError(
-                    f"unknown inherited method '{resolved.deferred_method}' "
-                    f"in guarantee '{resolved.deferred_guarantee}'"
-                )
-            for typ, guarantee, method in syms.impls:
-                if (guarantee != owner[0] or method != resolved.deferred_method
-                        or resolved.deferred_guarantee not in syms.type_guarantees.get(typ, ())
-                        or not satisfies_effect_requirements(typ, resolved.deferred_requirements, syms)):
-                    continue
-                implementation, projection = syms.resolve_method(
-                    typ, guarantee, method, resolved.comparison_projection)
-                candidate_failures = builtin_failure_contract(EMPTY_FAILURES, implementation, direct_builtin=False)
-                if projection is not None:
-                    cmp_effect = cmp_signature_contract(syms, type_from_identity(typ))
-                    candidate_failures |= cmp_effect.concrete_failures()
-                clauses = frozenset(CandidateFailure(fid, resolved.deferred_type_var, typ)
-                                    for fid in candidate_failures)
-                extra = uncovered_contract(FailureContract(conditional=clauses), callee_eff, syms.typegroups)
-                callee_eff = union_contracts(callee_eff, extra)
-        elif resolved.comparison_projection is not None:
-            callee_eff = union_contracts(callee_eff, cmp_signature_contract(
-                syms, resolved.parameter_types[0]))
-        callee_eff = union_contracts(callee_eff, FailureContract(implementation_effect))
-
-    return union_contracts(callee_eff, *arg_effects)
-
 # =====================
 # Type inference helpers
 # =====================
@@ -340,20 +248,18 @@ def typecheck_program(prog, diags: Diagnostics, *, syms=None) -> Dict[str, Bindi
     env: Dict[str, Binding] = {}
     statements = [item for item in prog.items if isinstance(item, (ResolveStmt, VarDecl, AssignStmt, ExprStmt))]
     analyze_local_statements(statements, env, syms,
-                             lambda st, local: typecheck_binding_or_expression(st, local, syms),
-                             diagnostics=diags)
+                             lambda st, local: typecheck_binding_or_expression(st, local, syms))
     return env
 
 
-def typecheck_binding_or_expression(stmt, env, syms, requirements=()) -> FailureSet:
+def typecheck_binding_or_expression(stmt, env, syms, requirements=()) -> None:
     """Check the existing statements shared by top level and resolve blocks."""
     if isinstance(stmt, VarDecl):
         if stmt.name in env:
             raise TypecheckError(f"variable '{stmt.name}' already defined")
         type_expr(stmt.expr, expected=stmt.typ, env=env, syms=syms, requirements=requirements)
-        eff = effect_expr(stmt.expr, env=env, syms=syms)
-        env[stmt.name] = Binding(stmt.typ, stmt.mutable, eff)
-        return eff
+        env[stmt.name] = Binding(stmt.typ, stmt.mutable)
+        return
     if isinstance(stmt, AssignStmt):
         if stmt.name not in env:
             raise TypecheckError(f"unknown identifier '{stmt.name}'")
@@ -362,12 +268,10 @@ def typecheck_binding_or_expression(stmt, env, syms, requirements=()) -> Failure
             raise TypecheckError(f"cannot assign to immutable binding '{stmt.name}'")
         syms.binding_types[id(stmt)] = binding.ty
         type_expr(stmt.expr, expected=binding.ty, env=env, syms=syms, requirements=requirements)
-        eff = effect_expr(stmt.expr, env=env, syms=syms)
-        env[stmt.name] = Binding(binding.ty, binding.mutable, eff)
-        return eff
+        return
     if isinstance(stmt, ExprStmt):
-        typ = type_expr(stmt.expr, expected=None, env=env, syms=syms, requirements=requirements)
-        return effect_expr(stmt.expr, env=env, syms=syms)
+        type_expr(stmt.expr, expected=None, env=env, syms=syms, requirements=requirements)
+        return
     raise TypecheckError(f"unsupported statement in resolve handler: {stmt!r}")
 
 def typecheck_func_bodies(syms) -> None:
@@ -426,70 +330,21 @@ def typecheck_func_bodies(syms) -> None:
 
 
 
-def handler_may_abort(statements, env, syms):
-    local = env.copy()
-    for st in statements:
-        expr = st.expr
-        if isinstance(st, (ResolveStmt, ExprStmt)) and isinstance(expr, CallExpr) and (
-                expr.callee not in syms.funcs and expr.callee not in {"thunk", "force"}):
-            # The direct result is discarded. Each argument still needs a value.
-            may_abort = any(effect_expr(arg.expr, local, syms) for arg in expr.args)
-        else:
-            may_abort = bool(effect_expr(expr, local, syms))
-        if may_abort:
-            return True
-        if isinstance(st, ResolveStmt) and any(
-                handler_may_abort(h.body.stmts, local, syms) for h in st.handlers):
-            return True
-        if isinstance(st, VarDecl):
-            local[st.name] = Binding(st.typ, st.mutable, EMPTY_FAILURES)
-    return False
-
-
-def analyze_local_statements(statements, env, syms, check=None, *, preserve_occurrences=False,
-                             diagnostics=None):
-    effects = []
+def analyze_local_statements(statements, env, syms, check):
     for st in statements:
         if isinstance(st, ResolveStmt):
-            if check:
-                check(ExprStmt(st.expr), env)
-            contract = symbolic_effect_expr(st.expr, env, syms)
-            handled = resolve_failure_ids(st, env, syms)
+            check(ExprStmt(st.expr), env)
+            resolve_failure_ids(st, env, syms)
+
+            def check_child(child, local):
+                if isinstance(child, AssignStmt) and child.name in env:
+                    raise TypecheckError(f"cannot assign to outer binding '{child.name}' in resolve handler")
+                check(child, local)
+
             for handler in st.handlers:
-                def check_child(child, local):
-                    if isinstance(child, AssignStmt) and child.name in env:
-                        raise TypecheckError(f"cannot assign to outer binding '{child.name}' in resolve handler")
-                    check(child, local)
-                local = env.copy()
-                handler_effect = analyze_local_statements(
-                    handler.body.stmts, local, syms, check_child if check else None,
-                    diagnostics=diagnostics, preserve_occurrences=preserve_occurrences)
-                effects.append(handler_effect)
-                # A missing required value aborts the handler before resolution.
-                # A discarded builtin result alone cannot abort its handler.
-                if handler_may_abort(handler.body.stmts, env, syms):
-                    handled.discard(FailureId(handler.failure_name))
-            # A strict builtin produces at most one direct failure. Effects of
-            # evaluating its arguments remain independently observable.
-            if (isinstance(st.expr, CallExpr) and st.expr.callee not in syms.funcs
-                    and st.expr.callee not in {"thunk", "force"} and not preserve_occurrences):
-                contract = union_contracts(
-                    FailureContract(contract.unconditional - handled, frozenset(
-                        c for c in contract.conditional if c.failure_id not in handled)),
-                    *(symbolic_effect_expr(a.expr, env, syms) for a in st.expr.args))
+                analyze_local_statements(handler.body.stmts, env.copy(), syms, check_child)
         else:
-            if check:
-                check(st, env)
-            contract = symbolic_effect_expr(st.expr, env, syms)
-            if isinstance(st, VarDecl):
-                env[st.name] = Binding(st.typ, st.mutable, contract.potential_failures())
-        effects.append(contract)
-        if diagnostics and contract.potential_failures():
-            names = ", ".join(sorted(f.value for f in contract.potential_failures()))
-            diagnostics.warn("UNHANDLED_FAILURES", f"unhandled failures: {names}")
-        if isinstance(st, (ReturnStmt, HandlerReturnStmt)) and not check:
-            break
-    return union_contracts(*effects)
+            check(st, env)
 
 
 def type_expr(expr, expected, env, syms, requirements=()):
@@ -649,9 +504,6 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
         result = type_expr(arg_expr, result_type, env, syms, requirements)
         if not same_type(result, result_type):
             raise TypecheckError(f"Thunk result type mismatch: expected {result_type}, got {result}")
-        effect = symbolic_effect_expr(arg_expr, env, syms)
-        if uncovered_contract(effect, latent_contract(expected), syms.typegroups).potential_failures():
-            raise TypecheckError(f"type mismatch: Thunk expression exceeds failure contract '{expected.sigtype_name}'")
         return expected
 
     # =====================
@@ -722,7 +574,6 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
     # =====================
     # ③ requireチェック
     # =====================
-    symbolic_requirements = {}
     for req in sig.requires:
 
         if isinstance(req.type_var, TypeRef):
@@ -732,9 +583,6 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
         else:
             raise TypecheckError(f"cannot check requirement: type variable '{req.type_var}' "
                                  f"not determined in call to {sig.name}")
-
-        if concrete.symbolic:
-            symbolic_requirements.setdefault(concrete.name, []).append(req)
 
         if isinstance(req, RequireIn):
             allowed = syms.typegroups.get(req.group_name, set())
@@ -772,8 +620,6 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
     implementation = None
     deferred_guarantee = None
     deferred_method = None
-    deferred_type_var = None
-    deferred_requirements = ()
     comparison_projection = None
     if call.callee not in syms.funcs:
         implementation = sig.builtin
@@ -793,12 +639,6 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
                     if guarantee_method(syms.guarantees, requirement.guarantee_name, method):
                         deferred_guarantee = requirement.guarantee_name
                         deferred_method = method
-                        deferred_type_var = selected_type.name
-                        # Match callee subjects after substitution and caller
-                        # subjects in their own scope. Applied subjects do not
-                        # establish a bound on their individual type arguments.
-                        deferred_requirements = (*symbolic_requirements[selected_type.name],
-                                                 *(r for r in requirements if r.type_var == selected_type.name))
                 else:
                     owner = guarantee_method(syms.guarantees, requirement.guarantee_name, method)
                     if owner is not None:
@@ -810,5 +650,5 @@ def type_call(call: CallExpr,expected: Optional[TypeRef],env: Dict[str, Binding]
             raise TypecheckError(f"no implementation for function '{sig.name}'")
     syms.resolved_calls[id(call)] = ResolvedCall(
         tmap, parameter_types, return_type, implementation, deferred_guarantee, deferred_method, comparison_projection, argument_order,
-        deferred_requirements, deferred_type_var, tuple(requirements))
+        caller_requirements=tuple(requirements))
     return return_type

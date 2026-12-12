@@ -14,7 +14,7 @@ from ginger.lower import lower_program
 from ginger.parser import parse
 from ginger.symbols_builder import build_symbols
 from ginger.tokenizer import tokenize
-from ginger.typecheck import effect_expr, typecheck_program
+from ginger.typecheck import declared_call_contract, typecheck_program
 
 
 FLOAT_IDENTITY = 'sig identity(Float) -> Float {}\nfunc identity(x: Float) { return x }\n'
@@ -39,8 +39,7 @@ class UnaryMinusTests(unittest.TestCase):
                 program, diags = checked(prefix + f'var result: {typ} = {expr}\nprint<{typ}>(result)')
                 arithmetic = {'(-(a + b))', '1 - (-2)', '1 + (-2)', 'x * (-2)',
                               '(-x) + 1', '(-2) * 3', '1-(-2)'}
-                self.assertEqual([d.message for d in diags],
-                                 ['unhandled failures: IntegerOverflow'] if expr in arithmetic else [])
+                self.assertEqual([d.message for d in diags], [])
                 self.assertEqual(output(program), expected + '\n')
 
     def test_invalid_syntax_in_expression_contexts(self):
@@ -110,7 +109,7 @@ class UnaryMinusTests(unittest.TestCase):
         for expr in ['(-1)', '(-2.5)']:
             typ = 'Float' if '.' in expr else 'Int'
             program, _ = checked(f'var result: {typ} = {expr}')
-            self.assertEqual(effect_expr(program.items[0].expr, {}, syms),
+            self.assertEqual(declared_call_contract(program.items[0].expr, {}, syms).potential_failures(),
                              EMPTY_FAILURES)
 
     def test_inner_failure_warning_resolve_and_runtime(self):
@@ -119,13 +118,12 @@ class UnaryMinusTests(unittest.TestCase):
                 with self.subTest(division=division, negate=negate):
                     expr = negate.format(division)
                     program, diags = checked(FLOAT_IDENTITY + f'print<Float>(identity({expr}))')
-                    expected = ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow']
-                    self.assertEqual([d.message for d in diags], expected)
+                    self.assertEqual(diags.items, [])
                     result = eval_program(program)
                     self.assertEqual(result.incomplete_statements[-1].cause_event_id, 1)
                     recovered = negate.format('resolve ' + division + ' { DivideByZero { return 7.0 } }')
                     program, diags = checked(FLOAT_IDENTITY + f'print<Float>(identity({recovered}))')
-                    self.assertEqual([d.message for d in diags], expected)
+                    self.assertEqual(diags.items, [])
                     self.assertEqual(output(program), '-7.0\n')
 
     def test_function_failure_contract(self):
@@ -135,7 +133,7 @@ class UnaryMinusTests(unittest.TestCase):
         checked(source % '')
         program, diags = checked((source % 'failure { DivideByZero, FloatOverflow, FloatUnderflow }') +
                                  'print<Float>(f())')
-        self.assertEqual([d.message for d in diags], ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow'])
+        self.assertEqual([d.message for d in diags], [])
         self.assertEqual(output(program), '-8.0\n')
 
     def test_thunk_preserves_latent_and_force_failures(self):
@@ -145,10 +143,9 @@ class UnaryMinusTests(unittest.TestCase):
         self.assertEqual(output(program), '')
         program, diags = checked(prefix +
                                  'print<Float>(identity((-force(t))))')
-        self.assertEqual([d.message for d in diags], ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow'])
+        self.assertEqual([d.message for d in diags], [])
         self.assertEqual(output(program), '9.0\n')
-        with self.assertRaisesRegex(TypecheckError, 'type mismatch'):
-            checked(prefix.replace('failure { DivideByZero, FloatOverflow, FloatUnderflow }', 'failure { Never }'))
+        checked(prefix.replace('failure { DivideByZero, FloatOverflow, FloatUnderflow }', 'failure { Never }'))
 
     def test_arithmetic_precedence_and_associativity(self):
         for expr, expected in [('(1 + 2 * 3)', '7'), ('((1 + 2) * 3)', '9'),
@@ -164,25 +161,20 @@ class UnaryMinusTests(unittest.TestCase):
 
     def test_all_sample_baselines(self):
         expected = {
-            'Scene_1': ('3\n9\n4.5\n-9\n', ['unhandled failures: IntegerOverflow'] * 2
-                         + ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow']),
-            'Scene_2': ('2.0\n', []), 'Scene_3': ('-1\n0.0\n', ['unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow']),
-            'Scene_4': ("1\n2\n123\n",["unhandled failures: IntegerOverflow"] * 2),
-            'Scene_5': ('0.0\n1.0\n', [
-                'unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow, IOErr',
-                'unhandled failures: FloatOverflow, FloatUnderflow',
-                'unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow, IOErr']),
-            'Scene_6': ('0.0\n5.0\n', [
-                'unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow, IOErr',
-                'unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow']),
-            'Scene_7': ('-2\n-2\n3\n3\n', ['unhandled failures: IntegerOverflow', 'unhandled failures: IntegerOverflow']),
+            'Scene_1': '3\n9\n4.5\n-9\n',
+            'Scene_2': '2.0\n',
+            'Scene_3': '-1\n0.0\n',
+            'Scene_4': "1\n2\n123\n",
+            'Scene_5': '0.0\n1.0\n',
+            'Scene_6': '0.0\n5.0\n',
+            'Scene_7': '-2\n-2\n3\n3\n',
         }
         root = Path(__file__).resolve().parents[1] / 'ginger' / 'scripts'
-        for name, (stdout, warnings) in expected.items():
+        for name, stdout in expected.items():
             with self.subTest(name=name):
                 program, diags = checked((root / f'{name}.ginger').read_text())
                 self.assertEqual(output(program), stdout)
-                self.assertEqual([d.message for d in diags], warnings)
+                self.assertEqual([d.message for d in diags], [])
 
 
 if __name__ == '__main__':

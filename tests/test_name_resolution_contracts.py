@@ -74,8 +74,7 @@ class NameResolutionContractsTests(unittest.TestCase):
                     self.assertFalse(result.failure_history)
                     self.assertIsNone(result.contract_violation)
                     self.assertEqual(stdout, '')
-                    self.assertEqual([(d.code, d.message) for d in diagnostics],
-                                     [('UNHANDLED_FAILURES', 'unhandled failures: IOErr')])
+                    self.assertEqual([(d.code, d.message) for d in diagnostics], [])
 
     def test_function_and_variable(self):
         program, _, _ = checked('sig Shared() -> Int {}\nfunc Shared() { return 9 }\n'

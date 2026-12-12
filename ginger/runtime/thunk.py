@@ -12,6 +12,7 @@ class ThunkValue:
     expr: Expr
     env: Dict[str, Any]
     outer: Optional[Dict[str, Any]]
+    # Recovery permissions carried by this value at a force boundary.
     potential_failure_contract: FailureSet
 
     def __post_init__(self):

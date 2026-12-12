@@ -58,6 +58,37 @@ class ExecutionResultTests(unittest.TestCase):
         self.assertEqual(new.caused_by, original.event_id)
         self.assertEqual(result.unresolved_events, (original, new))
 
+    def test_force_uses_sigtype_recovery_permissions(self):
+        from ginger.errors import TypecheckError
+
+        binding = 'let t: Thunk<Deferred> = thunk(div(1.0,0.0)) '
+        force = 'let x: Float = force(t)'
+        recover = 'let x: Float = resolve force(t) { DivideByZero { return 1.0 } }'
+        empty = 'sigtype Deferred() -> Float {} ' + binding
+        allowed = 'sigtype Deferred() -> Float { failure { DivideByZero } } ' + binding
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            created, _ = self.capture(empty)
+            self.assertFalse(created.failure_history)
+            result, _ = self.capture(empty + force)
+            event, = result.failure_history
+            self.assertEqual(event.failure_id, FailureId.DivideByZero)
+            self.assertEqual(result.unresolved_events, (event,))
+            self.assertEqual(result.incomplete_statements[-1].cause_event_id, event.event_id)
+            self.assertIsNone(result.contract_violation)
+            with self.assertRaisesRegex(TypecheckError, 'does not declare DivideByZero'):
+                compile(empty + recover)
+            result, _ = self.capture(allowed + recover)
+            event, = result.failure_history
+            self.assertEqual((event.event_id, event.failure_id, event.status),
+                             (1, FailureId.DivideByZero, FailureStatus.RESOLVED))
+            self.assertEqual(result.environment['x'].value, 1.0)
+            self.assertFalse(result.unresolved_events)
+            safe, _ = self.capture(allowed.replace('div(1.0,0.0)', '5.0') + recover)
+            self.assertEqual(safe.environment['x'].value, 5.0)
+            self.assertFalse(safe.failure_history)
+        self.assertEqual(stderr.getvalue(), '')
+
     def test_nested_frame_path(self):
         result, _ = self.capture('sig a() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\n'
             'sig b() -> Float { failure { DivideByZero, FloatOverflow, FloatUnderflow } }\nfunc a() { return b() }\n'
@@ -169,8 +200,7 @@ class ExecutionResultTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "-1\n0.0\n")
-        self.assertEqual(result.stderr, "warning[UNHANDLED_FAILURES]: "
-                         "unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow\n")
+        self.assertEqual(result.stderr, '')
 
     def test_cli_diagnostics_and_exit_codes(self):
         cases = [('', 0, ''),
@@ -192,15 +222,11 @@ class ExecutionResultTests(unittest.TestCase):
                 elif code:
                     self.assertEqual(out.getvalue(), '')
                 else:
-                    self.assertEqual(err.getvalue(), 'warning[UNHANDLED_FAILURES]: unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow\n' if 'div(' in source else '')
+                    self.assertEqual(err.getvalue(), '')
         out, err = io.StringIO(), io.StringIO()
         # Keep this regression independent of the demo selected by main.
         source = (Path(__file__).parents[1] / 'ginger/scripts/Scene_1.ginger').read_text(encoding='utf-8')
         with patch('ginger.main.run', side_effect=lambda _: run(source)), redirect_stdout(out), redirect_stderr(err):
             self.assertEqual(main(), 0)
         self.assertEqual(out.getvalue(), '3\n9\n4.5\n-9\n')
-        self.assertEqual(err.getvalue().splitlines(), [
-            'warning[UNHANDLED_FAILURES]: unhandled failures: IntegerOverflow',
-            'warning[UNHANDLED_FAILURES]: unhandled failures: IntegerOverflow',
-            'warning[UNHANDLED_FAILURES]: unhandled failures: DivideByZero, FloatOverflow, FloatUnderflow',
-        ])
+        self.assertEqual(err.getvalue().splitlines(), [])

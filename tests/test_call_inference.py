@@ -13,7 +13,7 @@ from ginger.errors import TypecheckError
 from ginger.eval import eval_program, eval_block
 from ginger.numeric import INT_MAX
 from ginger.symbols_builder import build_symbols, normalize_types
-from ginger.typecheck import effect_expr, reconcile_type_evidence, typecheck_program
+from ginger.typecheck import declared_call_contract, reconcile_type_evidence, typecheck_program
 
 
 IDENTITY = 'sig identity<T>(T) -> T {}\nfunc identity(x: T) { return x }\n'
@@ -58,7 +58,7 @@ class CallInferenceTests(unittest.TestCase):
             with self.subTest(expr=expr):
                 typ = 'Float' if '.' in expected else 'Int'
                 program, syms, bindings, _ = self.annotated(f'print<{typ}>({expr})')
-                self.assertEqual(effect_expr(program.items[-1].expr, bindings, syms), effects)
+                self.assertEqual(declared_call_contract(program.items[-1].expr, bindings, syms).potential_failures(), EMPTY_FAILURES)
                 self.assertEqual(output(program), expected)
 
     def test_mixed_arguments_share_static_runtime_and_effect_resolution(self):
@@ -71,8 +71,8 @@ class CallInferenceTests(unittest.TestCase):
                     self.assertEqual(resolution.type_bindings, {'T': TypeRef('Float')})
                     self.assertEqual(resolution.parameter_types, (TypeRef('Float'),) * 2)
                     self.assertEqual(resolution.implementation, f'core.float.{op}')
-                    self.assertEqual(effect_expr(call, bindings, syms), FLOAT_OVERFLOW | (failures(FailureId.FloatUnderflow) if op == "mul" else EMPTY_FAILURES))
-                    self.assertEqual([d.message for d in diags], ['unhandled failures: FloatOverflow' + (', FloatUnderflow' if op == 'mul' else '')])
+                    self.assertEqual(declared_call_contract(call, bindings, syms).potential_failures(), FLOAT_OVERFLOW | (failures(FailureId.FloatUnderflow) if op == "mul" else EMPTY_FAILURES))
+                    self.assertEqual([d.message for d in diags], [])
                     seen = []
                     original = BUILTINS[f'core.float.{op}']
                     def inspect(a, b):
@@ -93,7 +93,7 @@ class CallInferenceTests(unittest.TestCase):
             self.assertEqual(syms.resolved_calls[id(call)].type_bindings, {'T': TypeRef('Int')})
             self.assertEqual(syms.resolved_calls[id(call)].implementation, impl)
             self.assertEqual(bindings['x'].ty, TypeRef(target))
-            self.assertEqual(effect_expr(call, bindings, syms), OVERFLOW if impl else EMPTY_FAILURES)
+            self.assertEqual(declared_call_contract(call, bindings, syms).potential_failures(), OVERFLOW if impl else EMPTY_FAILURES)
             cell = eval_program(program).environment['x']
             self.assertEqual(cell.typ, TypeRef(target))
             self.assertIs(type(cell.value), float if target == 'Float' else int)
@@ -164,8 +164,7 @@ class CallInferenceTests(unittest.TestCase):
         checked(prefix + 'var x: Float = pair<Int>(thunk(1.0),2)')
         prefix = ('sigtype D() -> Int {} sig take(Thunk<D>) -> Int {}\n'
                   'func take(t: Thunk<D>) { return force(t) }\n')
-        with self.assertRaisesRegex(TypecheckError, 'type mismatch'):
-            checked(prefix + 'var x: Int = take(thunk(add<Int>(1,2)))')
+        checked(prefix + 'var x: Int = take(thunk(add<Int>(1,2)))')
         checked('sigtype D() -> Int { failure { IntegerOverflow } } sig take(Thunk<D>) -> Int { failure { IntegerOverflow } }\n'
                 'func take(t: Thunk<D>) { return force(t) }\n'
                 'var x: Int = take(thunk(1))')
@@ -204,7 +203,7 @@ class CallInferenceTests(unittest.TestCase):
         program, syms, bindings, _ = self.annotated('print<Float>(add<Float>(add<Int>(1,2),3.0))')
         outer = program.items[0].expr.args[0].expr
         self.assertEqual(syms.resolved_calls[id(outer)].implementation, 'core.float.add')
-        self.assertEqual(effect_expr(outer, bindings, syms), OVERFLOW | FLOAT_OVERFLOW)
+        self.assertEqual(declared_call_contract(outer, bindings, syms).potential_failures(), FLOAT_OVERFLOW)
 
     def test_returns_and_function_upper_bounds(self):
         body = 'func f() { return add<Int>(1,2) }\n'

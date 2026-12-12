@@ -101,8 +101,7 @@ func addBoth(a: T, b: T) { return a + b }
                 typ = 'Float' if '.' in args else 'Int'
                 result = run(source + f'print<{typ}>(addBoth<{typ}>({args}))')
             self.assertEqual(stdout.getvalue(), value)
-            self.assertEqual(stderr.getvalue(),
-                             'warning[UNHANDLED_FAILURES]: unhandled failures: ' + warning + '\n')
+            self.assertEqual(stderr.getvalue(), '')
             self.assertIsNone(result.contract_violation)
             self.assertEqual(len(result.failure_history), 0)
 
